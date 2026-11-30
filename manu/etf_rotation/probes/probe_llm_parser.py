@@ -876,6 +876,41 @@ def _md_first_unnegated(text: str, words: tuple[str, ...]) -> str | None:
     return None
 
 
+#: 「**被否决**」后续语 —— 动作词**之后**出现这些词 ⇒ 该动作词是**被否决的假设**（不是本轮裁决）。
+#:    🔴 2026-11-30（真机 `snapshots/20261130_093425` · A20⑥ 假红实证）
+#:    🔴 **单一事实源 = 生产常量** `llm_final._ACTION_REFUTE_WORDS`（主 agent 刚加）
+#:       ⇒ 探针与被测物永不走偏（同 `LLF._PARTIAL_SELL_MARKERS` 的既有做法）
+_MD_ZERO_REFUTE_WORDS: tuple[str, ...] = tuple(LF._ACTION_REFUTE_WORDS)
+
+
+def _md_zero_word_refuted(text: str, start: int, end: int) -> bool:
+    """这个零方向词是不是**被否决**的假设（⇒ 不算本轮零方向指令）。
+    🔴 口径（**动作词级**，不是整子句豁免）：
+       · 否决词必须落在「动作词**之后**」且「**首个 6 位代码之前**」那一段
+         ⇒ 它否定的**就是**这个动作词；
+       · 动作词的**直接对象**是代码时（「清仓 512800」）⇒ 中间夹不下否决词
+         ⇒ 真·清仓**不受**影响（不许把探针改废）。
+    """
+    tail = (text or "")[end:]
+    cut = len(tail)
+    m = _CODE_RE.search(tail)
+    if m is not None:
+        cut = m.start()
+    return any(w in tail[:cut] for w in _MD_ZERO_REFUTE_WORDS)
+
+
+def _md_first_unnegated_zero(text: str, words: tuple[str, ...]) -> str | None:
+    """零方向词版的 `_md_first_unnegated`：**额外**跳过「**被否决**」的命中。"""
+    for w in words:
+        for m in re.finditer(re.escape(w), text or ""):
+            if _md_negated(text or "", m.start(), m.group(0)):
+                continue
+            if _md_zero_word_refuted(text or "", m.start(), m.end()):
+                continue
+            return w
+    return None
+
+
 def _md_clause_codes(clause: str) -> list[str]:
     """子句里**属于本子句裁决对象**的代码（理由里顺带提到的**不算**）。
 
@@ -990,12 +1025,12 @@ def _md_clause_zero_word(clause: str) -> str | None:
     text = clause or ""
     if any(w in text for w in _REJECT_WORDS):
         return None
-    clear = _md_first_unnegated(text, _ZERO_CLEAR_WORDS)
+    clear = _md_first_unnegated_zero(text, _ZERO_CLEAR_WORDS)
     if clear:
         return clear
     if any(w in text for w in _PARTIAL_WORDS) or _SELL_QTY_RE.search(text):
         return None
-    sell = _md_first_unnegated(text, _MD_BARE_SELL_WORDS)
+    sell = _md_first_unnegated_zero(text, _MD_BARE_SELL_WORDS)
     if sell:
         # 🔴 2026-11-11（真误伤 · 每日链快照 `20261111_142244`）：
         #    「…**`512800`卖出超配部分、保留16%核心」
@@ -1007,7 +1042,7 @@ def _md_clause_zero_word(clause: str) -> str | None:
         if any(w in text for w in _MD_KEEP_TOKENS) or _MD_SELL_PARTIAL_RE.search(text):
             return None
         return sell
-    return _md_first_unnegated(text, _ZERO_NOBUY_WORDS)
+    return _md_first_unnegated_zero(text, _ZERO_NOBUY_WORDS)
 
 
 #: 「部分卖出（减仓）」标记 —— 🔴 **直接引用生产常量**（单一事实源，2026-11-17 起）

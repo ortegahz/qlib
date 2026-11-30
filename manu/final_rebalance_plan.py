@@ -3183,6 +3183,13 @@ def apply_ta_screening(
                                    r.get("name") or name_map.get(code) or ""),
             "reason": str(r.get("reason") or ""),
             "source_section": str(r.get("source_section") or ""),
+            # 🔴 2026-11-30（真机 `snapshots/20261130_093425` · G-TA1c 判红根因）：
+            #    **否决方向**一并落进交付件 ⇒ 交付件对「这只被否决」**自描述**
+            #    （否则守卫 `find_ta_reject_mis_hits` 取不到方向证据 ⇒ 判定降级成
+            #     「不适用」⇒ 阳性对照 G-TA1c 判红）。
+            #    🔴 语义红线：只表示「非买侧」，**不是**「目标权重 = 0%」
+            #       （否决 ≠ 卖出；持仓中的被否决者走「维持」）。
+            "direction": str(r.get("direction") or ""),
         })
 
     # ---- 🔴 2026-11-18（用户目标文档 §二.2）：**Final Theme Guard** ----

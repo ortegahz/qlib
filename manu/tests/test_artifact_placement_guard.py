@@ -454,7 +454,25 @@ def _isolate_memory_freshness_gate(sync_mod, tmp_path: Path, monkeypatch) -> Non
     """
     synthetic = tmp_path / "synthetic_memory"
     synthetic.mkdir(parents=True, exist_ok=True)
-    old = time.time() - 3600
+    # 🔴 2026-11-30（真缺陷 · **「1 小时时间炸弹」**）：合成件的 mtime 必须
+    #    **恒比真实精简档老**，而不是「固定 1 小时前」。
+    #    旧口径用 ``old = time.time() - 3600`` ⇒ 只要真实精简档距今**超过 1 小时**
+    #    （正常节奏下必然如此），新鲜度链路判据
+    #    ``path.mtime > slim_mtime + 1`` 就**恒红**
+    #    ⇒ 本用例（断言的是**落点闸门在整闸门里的调用点**）被
+    #      **与本用例无关**的「精简档陈旧」拖红
+    #    ⇒ 实测 2026-11-30：``touch manu/memory/.slim_memory.md`` 后该用例由红转绿
+    #      （**红灯与被测行为无关**，纯时钟依赖 ⇒ 本用例当时是「假红」）。
+    #    ⇒ 修法：合成件 mtime = ``min(now, 真实精简档 mtime) - 3600``
+    #      ⇒ **恒早于**真实精简档 ⇒ 新鲜度链路永远不报陈旧
+    #      ⇒ 红灯只剩落点闸门本身（与本用例要断言的东西一致）。
+    #      ⚠️ **不**把 ``SLIM`` 指向 tmp 路径（工具的成功提示用
+    #         ``SLIM.relative_to(REPO_ROOT)`` ⇒ 指向 repo 外会抛 ValueError）。
+    try:
+        _slim_mtime = sync_mod.SLIM.stat().st_mtime
+    except OSError:
+        _slim_mtime = time.time()
+    old = min(time.time(), _slim_mtime) - 3600
     for name in ("memory.md", "memory_compact.md", "rules.md"):
         path = synthetic / name
         path.write_text("合成副本（与落点闸门无关）\n", encoding="utf-8")

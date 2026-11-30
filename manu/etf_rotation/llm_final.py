@@ -393,6 +393,21 @@ _NEG_MARKERS = ("不是", "非", "不", "无需", "避免", "杜绝", "不予", 
 #:   「不卖却要清仓」⇒ 否定管不到「清仓」；「不是清仓而是减仓」⇒ 管得到「清仓」、管不到「减仓」。
 _SCOPE_BREAKERS = ("但", "不过", "然而", "却", "反而", "而是", "改为", "转而")
 
+#: 🔴 2026-11-30（真机 `snapshots/20261130_093425` · A20⑥ **第四例**假红 · **生产侧同源缺陷**）：
+#:    「动作词**被否决**」⇒ 该动作词**不是本轮指令**。
+#:    实测真机原句（Trader 最终裁决 · Investment Thesis 段）：
+#:       「清仓（=Sell 语义）在本轮证据下**不成立**：512800 最终分 1.4345 排名第一…」
+#:    ⇒ 「清仓」是**被否定的假设** ⇒ 旧口径（`_negated` 只看动作词**之前**）看不见
+#:      **之后**的「不成立」⇒ 真·清仓被当成**写明的零方向指令**。
+#:    ⇒ 本轮生产解析器只是**碰巧**判对（Executive Summary 的「减仓」先到先得）：
+#:       把两句**调换顺序** ⇒ 方向从「减 / 16.0」翻成「卖 / 0.0」⇒ 真·清仓写进计划。
+#:    ⇒ 修法：**动作词级**否决豁免（只豁免那个**被否决的命中**，不豁免整句/整子句）。
+#:    ⚠️ 与探针 `probes/probe_llm_parser.py` **同一份词表**（探针直接引用本常量
+#:       ⇒ 探针与被测物永不走偏；见「探针与被测物必须同口径」铁律）。
+_ACTION_REFUTE_WORDS: tuple[str, ...] = (
+    "不成立", "不适用", "不采纳", "未被采纳", "不予采纳", "不作为", "未被采用", "不予执行",
+)
+
 #: md 的强调/代码标记（LLM 常写「卖出约 **2,600份**」⇒ 动词与数量之间夹着 `**`）。
 #:    动作词与数量之间允许夹这些标记 ⇒ 否则「部分卖出」会被漏判成「清仓」。
 _MD_NOISE = r"[\s*`_~]*"
@@ -429,6 +444,27 @@ def _negated(text: str, pos: int, matched: str = "") -> bool:
     if any(c.start() > last for c in codes) and any(c.start() < last for c in codes):
         return False
     return True
+
+
+def _action_word_refuted(text: str, start: int, end: int) -> bool:
+    """`start` 处的动作词是不是**被否决的假设**（⇒ 不算本轮指令）。
+
+    🔴 口径（**动作词级**，不是整子句豁免）：
+       ① 否决词必须落在「动作词**之后**」；
+       ② 且落在「**首个 6 位代码之前**」那一段 ⇒ 它否定的**就是**这个动作词；
+       ③ 动作词的直接对象就是代码（「清仓 512800」）⇒ 中间夹不下否决词
+          ⇒ **真·清仓不受影响**（不许把解析器改废）。
+
+    🔴 2026-11-30（真机实证 · 见 `_ACTION_REFUTE_WORDS` 的事故原文）：
+       「清仓（=Sell 语义）在本轮证据下**不成立**：512800 …」
+       ⇒ 「清仓」命中在动作词级 ⇒ 被否决 ⇒ 不生效 ⇒ 512800 保持「减 / 16.0」。
+    """
+    tail = (text or "")[end:]
+    cut = len(tail)
+    m = _CODE_RE.search(tail)
+    if m is not None:
+        cut = m.start()
+    return any(w in tail[:cut] for w in _ACTION_REFUTE_WORDS)
 
 
 #: 子句里的动作词 → (方向, 目标权重, 说明)
@@ -1189,8 +1225,12 @@ def extract_final_decision(text: str) -> dict:
                     result["post_trade"]["evidence"] = clause.strip()[:_EVIDENCE_MAX]
                 continue
             for pattern, direction, target_pct, note in _ACTION_RULES:
+                # 🔴 2026-11-30（真机 `snapshots/20261130_093425`）：**被否决的动作词**
+                #    「清仓（=Sell 语义）在本轮证据下**不成立**：512800 …」
+                #    ⇒ 该命中**不是本轮指令** ⇒ 不生效（否则真·清仓写进计划，方向=卖/0%）。
                 hits = [mm for mm in pattern.finditer(clause)
-                        if not _negated(clause, mm.start(), mm.group(0))]
+                        if not _negated(clause, mm.start(), mm.group(0))
+                        and not _action_word_refuted(clause, mm.start(), mm.end())]
                 if not hits:
                     continue
                 for code in codes:
@@ -2961,10 +3001,26 @@ def _authority_rank(section: object) -> int:
     return 0
 
 
+#: 🔴 2026-11-30（真机 `snapshots/20261130_093425` · G-TA1c 判红根因）：
+#:    **否决方向**随否决一起落进交付件 ⇒ 交付件对「这只被否决」**自描述**。
+#:    🔴 为什么必须有（2026-11-30 实测）：真机 LLM 写「**不配置** 511990」
+#:       ⇒ 否决侧词表（`_REJECT_VERBS`）认「不配置」⇒ 511990 进 `ta_screening.rejected`；
+#:       但**动作词表**（`_ACTION_RULES`）不认「不配置」⇒ `llm_final_decision.targets`
+#:       里**没有** 511990 的方向 ⇒ 守卫 `find_ta_reject_mis_hits` 取不到方向证据
+#:       ⇒ 判定降级成「不适用」⇒ **阳性对照 G-TA1c 判红**（期望 pass）。
+#:    🔴 语义红线：本字段只表示「**这一只被否决 ⇒ 非买侧**」，
+#:       **不是**「目标权重 = 0%」（否决 ≠ 卖出；持仓中的被否决者走「维持」）。
+#:       ⇒ 只取「不买」这一支 ZERO 词 ⇒ 不可能造出买侧证据 ⇒ 闸门只可能 na→pass。
+_REJECTED_DIRECTION = "不买"
+
+
 def extract_rejections(text: str) -> list[dict]:
     """抽出「TA 点名否决 / 剔除某只标的」的条目（合规筛选：否决 + 顺延）。
 
-    返回：``[{"code","name","reason","source_section"}]``
+    返回：``[{"code","name","reason","source_section","direction"}]``
+
+    🔴 2026-11-30：`direction` = **否决方向**（恒为 `_REJECTED_DIRECTION`＝「不买」）
+       ⇒ 「这一只是**被否决**的」＝ **非买侧** ⇒ 交付件自描述（见 `_REJECTED_DIRECTION`）。
 
     🔴 **保守判定（宁漏勿误）**
     1. **判定单元**：表格行按**整行**判；散文按**句**判、动作落到**子句**判；
@@ -3021,6 +3077,7 @@ def extract_rejections(text: str) -> list[dict]:
                     by_code[code] = {
                         "code": code, "name": name, "reason": reason,
                         "source_section": section,
+                        "direction": _REJECTED_DIRECTION,
                     }
                 continue
             if code in rescued:
@@ -3035,6 +3092,7 @@ def extract_rejections(text: str) -> list[dict]:
                 "name": name,
                 "reason": reason,
                 "source_section": section,
+                "direction": _REJECTED_DIRECTION,
             }
     out.extend(by_code.values())
     # 🔴 点名条目里明确写了「否决 / 不买 / 不建仓」⇒ 补抓（散文漏放时兜底）
@@ -3049,6 +3107,7 @@ def extract_rejections(text: str) -> list[dict]:
             "name": _name_near(verdict, code, verdict.find(code)),
             "reason": " ".join(verdict.split())[:_REJECT_REASON_MAX],
             "source_section": _section_at(headings, offset),
+            "direction": _REJECTED_DIRECTION,
         })
     return out
 

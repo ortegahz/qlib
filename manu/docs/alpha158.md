@@ -8,20 +8,20 @@ KLOW - done
 KLOW2 - done
 KSFT - done
 KSFT2 - done
-OPEN0
-HIGH0
-LOW0
+OPEN0 - done
+HIGH0 - done
+LOW0 - done
 VWAP0
 ROC5
 ROC10
 ROC20
 ROC30
 ROC60
-MA5
-MA10
-MA20
-MA30
-MA60
+MA5 - done
+MA10 - done
+MA20 - done
+MA30 - done
+MA60 - done
 STD5
 STD10
 STD20

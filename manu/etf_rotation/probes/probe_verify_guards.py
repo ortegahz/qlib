@@ -311,6 +311,14 @@ def _plan_direction_ranks(plan: dict, code: str) -> dict[str, int]:
     final_targets = (plan.get("llm_final_decision") or {}).get("targets") or {}
     if isinstance(final_targets.get(code), dict):
         out["plan.llm_final_decision.targets"] = 40
+    # 🔴 2026-11-30：第三个来源 `plan.ta_screening.rejected` 的层级 = **写这一行的那个章节**
+    #    （`source_section`）⇒ 与「否决出处层级」同源、同级
+    #    ⇒ 若这一行自己写着买侧方向 ⇒ **同层级自相矛盾** ⇒ 闸门必须 FAIL（有牙）。
+    rejected_row = _rejected_row(plan, code)
+    if rejected_row is not None:
+        out["plan.ta_screening.rejected"] = _authority_rank(
+            _norm_cell(rejected_row.get("source_section"))
+        )
     return out
 
 
@@ -351,12 +359,42 @@ def _rejected_codes(plan: dict) -> list[str]:
     return codes
 
 
+def _rejected_row(plan: dict, code: str) -> dict | None:
+    """否决名单里该代码的**那一行** ⇒ `dict | None`（没有 ⇒ `None`）。
+
+    🔴 `ta_screening.rejected` 是**行列表**（每行含 `code` / `name` / `reason` /
+    `source_section` / `direction`），**不是** `{code: {...}}` 字典
+    ⇒ 必须**按行取**，不许当字典下标用。
+    """
+    screening = plan.get("ta_screening") or {}
+    for row in screening.get("rejected") or []:
+        if not isinstance(row, dict):
+            continue
+        if _norm_cell(row.get("code")) == code:
+            return row
+    return None
+
+
 def _plan_directions(plan: dict, code: str) -> list[tuple[str, str]]:
     """计划件里该代码的 LLM 方向证据 ⇒ `[(来源, 方向词)]`。
 
-    两个来源（**都是交付件自带的解析结果**，本闸门不重新解析原文）：
+    三个来源（**都是交付件自带的解析结果**，本闸门不重新解析原文）：
       · `llm_targets[code].direction`                —— 研究经理 / 基准调仓表的裁决；
-      · `llm_final_decision.targets[code].direction` —— Trader 的**最终裁决**。
+      · `llm_final_decision.targets[code].direction` —— Trader 的**最终裁决**；
+      · `ta_screening.rejected[code].direction`      —— **否决方向**（2026-11-30 新增）。
+
+    🔴 2026-11-30（真机 `snapshots/20261130_093425` · G-TA1c 判红根因）：
+       真机 LLM 写「**不配置** 511990」⇒ 511990 进 `ta_screening.rejected`，
+       但动作词表不认「不配置」⇒ `llm_final_decision.targets` 里**没有**它的方向
+       ⇒ 决策 md 里的否决又是**散文**（表格行/权威列表行都取不到）
+       ⇒ 旧口径**两个来源都拿不到方向证据** ⇒ 该代码进 `unjudged`
+       ⇒ 闸门判「**不适用**（≠ 通过）」⇒ 阳性对照 G-TA1c 判红（期望 pass）。
+       ⇒ 生产侧（`llm_final.extract_rejections`）现在给每条否决行落
+         `"direction": "不买"` ⇒ 「这只被否决」在交付件里**自描述**
+         ⇒ 本闸门多认这一个来源即可。
+    ⚠️ **安全关键**：「不买」∈ ZERO（`direction_vocab.ZERO`）⇒ `_is_buy_side` 为 False
+       ⇒ 这个来源**只可能**把判定从「不适用(na)」抬成「通过(pass)」，
+       **不可能**凭空造出买侧证据 ⇒ 闸门不会被改弱。
     """
     found: list[tuple[str, str]] = []
     for source, holder in (
@@ -370,6 +408,12 @@ def _plan_directions(plan: dict, code: str) -> list[tuple[str, str]]:
         direction = _classify_direction(row.get("direction"))
         if direction:
             found.append((source, direction))
+    # 🔴 第三个证据源：**否决方向**（`ta_screening.rejected` 是**行列表**，按行取）。
+    rejected_row = _rejected_row(plan, code)
+    if rejected_row is not None:
+        direction = _classify_direction(rejected_row.get("direction"))
+        if direction:
+            found.append(("plan.ta_screening.rejected", direction))
     return found
 
 
@@ -544,14 +588,22 @@ def _md_directions(decision_md: str, code: str) -> list[tuple[str, str]]:
 def find_ta_reject_mis_hits(plan: dict, decision_md: str | None = None) -> dict:
     """**产物级**闸门：交付件 `ta_screening.rejected` 里**不得有 TA 明确要买的标的**。
 
-    判据（闭集，两条证据**任意一条成立**，且**层级够高**才 FAIL）：
+    判据（闭集，三条证据**任意一条成立**，且**层级够高**才 FAIL）：
       A. 计划件里的 LLM 方向 —— `llm_targets[code].direction` /
          `llm_final_decision.targets[code].direction` ∈ 买侧（买/增持/加仓/建仓/buy…）；
       B. 决策 md **表格行**里该代码的方向格 ∈ 买侧；
       C. 决策 md **权威段落（层级 ≥ 10）里的列表行**里该代码的裁决 ∈ 买侧
          （`- **515450：条件性买入12%**` ⇒ 见 `_md_list_directions` 的逐条口径）。
     卖侧 / 不买 / 未持有方向**不算**误伤。
-    两条证据**都拿不到** ⇒ 该代码**不适用（≠ 通过）** ⇒ 整个闸门判「不适用」。
+    三条证据**都拿不到** ⇒ 该代码**不适用（≠ 通过）** ⇒ 整个闸门判「不适用」。
+
+    🔴 2026-11-30（真机 `snapshots/20261130_093425` · G-TA1c 判红根因）：
+       证据源再加一条 —— **`ta_screening.rejected[code].direction`**（**否决方向**）
+       （在 `_plan_directions` 里取 ⇒ 来源标签 `plan.ta_screening.rejected`）。
+       真机 LLM 写「不配置 511990」⇒ 511990 被否决，但**方向只落在散文里**
+       ⇒ 旧口径取不到方向证据 ⇒ 判「不适用」⇒ 阳性对照 G-TA1c 判红。
+       ⇒ 生产侧现在把「不买」随否决一起落进交付件 ⇒ 本闸门认这个来源。
+       ⚠️ 「不买」∈ ZERO ⇒ `_is_buy_side` 为 False ⇒ **只会** na→pass，**不会**放宽闸门。
 
     🔴 2026-11-11 判据换版（**权威层级**）：买侧证据必须**层级 ≥ 否决的层级**
     （见 `_AUTHORITY_RANKS`）才算误伤。理由：研究经理的**提案表**与 Trader 的
@@ -633,14 +685,16 @@ def find_ta_reject_mis_hits(plan: dict, decision_md: str | None = None) -> dict:
     if unjudged:
         return {
             "status": "na", "mis_hits": [], "unjudged": unjudged, "rejected": rejected,
-            "detail": f"否决名单={rejected}｜**两条证据都拿不到**的代码：{unjudged}"
-                      "（计划件没记方向、决策 md 表格行里也没有方向格）"
+            "detail": f"否决名单={rejected}｜**三条证据都拿不到**的代码：{unjudged}"
+                      "（计划件没记方向、否决行也没记 direction、"
+                      "决策 md 表格行里也没有方向格）"
                       "⇒ **不适用 ≠ 通过**（无法校验 ≠ 可以放过）",
         }
     return {
         "status": "pass", "mis_hits": [], "unjudged": [], "rejected": rejected,
         "detail": f"否决名单={rejected or '（空）'}｜逐条取到 LLM 方向证据"
-                  "（plan.llm_targets / plan.llm_final_decision.targets / 决策 md 表格行）"
+                  "（plan.llm_targets / plan.llm_final_decision.targets / "
+                  "plan.ta_screening.rejected / 决策 md 表格行）"
                   "⇒ 无一只落在买侧 ⇒ 零误伤",
     }
 
