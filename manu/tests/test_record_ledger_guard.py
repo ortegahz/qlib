@@ -29,7 +29,10 @@ M8 未成交行却写成交价 ⇒ 必须报「H-成交一致性」；
 M9 核心字段留空 ⇒ 必须报「I-核心字段缺失」；
 M10 🔴 **反例**：「作废」的**历史行原样保留** ⇒ 必须**仍然 rc 0**
    （历史演化轨迹不许被当成重复有效行）；
-M11 工具**只读** ⇒ 跑完台账 md5 必须一字不变。
+M11 工具**只读** ⇒ 跑完台账 md5 必须一字不变；
+M17 🔴 **作用域反例**：「作废」行（已被取代的旧陈述）带脏成交价 ⇒ **不判成交语义**（仍 rc 0），
+   但**同样脏的数据落到「有效」行** ⇒ **必须报红**（闸门不许被改成「免检区」）；
+M18 「作废」行的成交列**留空** ⇒ **必须报红**（逃逸口必须堵死）。
 
 【live 集成断言】
 对**真实台账**跑工具 ⇒ 断言 rc == 0（**不许 skip、不许弱化**）。
@@ -345,3 +348,59 @@ def test_m16_wiring_is_green_on_live_project() -> None:
     """M16：真实工程上，四层闸门接的台账闸门必须**无问题**。"""
     sync_mod = _load_sync_module()
     assert sync_mod._check_record_ledger() == [], "真实台账竟然有完整性缺陷"
+
+
+def _status_rows(header: list, rows: list, status: str) -> list:
+    """按「记录状态」挑出数据行下标。"""
+    idx = list(header).index("记录状态")
+    return [i for i, row in enumerate(rows) if row[idx].strip() == status]
+
+
+def test_m17_void_row_semantics_skipped_but_effective_row_still_flagged(sandbox: Path) -> None:
+    """M17：「作废」行（旧陈述）不判成交语义，但**同样脏的数据落到「有效」行必须报红**。
+
+    🔴 背景（2026-11-30 续三 · 归因修复）：台账是 append-only 的演化轨迹
+    （§十四.122：已写过的行不许改写）⇒「作废」行 = 已被取代的**旧陈述** ⇒ 载荷不再权威
+    ⇒ 成交**语义**一致性只对「有效」行判（本闸门守卫契约 M10 同此口径）。
+    🔴 本测试的作用是**堵反向逃逸口**：作用域放宽**只**限「作废」行，
+    「有效」行的牙一点不减 ⇒ 同一份脏数据放到有效行必须照样报红。
+    """
+    header, rows = _read_rows(sandbox)
+    void_rows = _status_rows(header, rows, "作废")
+    eff_rows = _status_rows(header, rows, "有效")
+    assert void_rows, "夹具里应当存在「作废」行 ⇒ 夹具失效"
+    assert eff_rows, "夹具里应当存在「有效」行 ⇒ 夹具失效"
+    traded_idx = list(header).index("是否成交")
+    price_idx = list(header).index("成交价")
+
+    dirty_void = [list(row) for row in rows]
+    dirty_void[void_rows[0]][traded_idx] = "否（观察态不下单）"
+    dirty_void[void_rows[0]][price_idx] = "0.911"
+    _write_rows(sandbox, list(header), dirty_void)
+    defects, _ = TOOL.analyze(str(sandbox))
+    assert not defects, _reasons(defects)
+
+    dirty_eff = [list(row) for row in rows]
+    dirty_eff[eff_rows[0]][traded_idx] = "否（观察态不下单）"
+    dirty_eff[eff_rows[0]][price_idx] = "0.911"
+    _write_rows(sandbox, list(header), dirty_eff)
+    defects_eff, _ = TOOL.analyze(str(sandbox))
+    assert defects_eff, "有效行同脏数据却没人报错 ⇒ 闸门被改成免检区了"
+    assert "H-成交一致性" in _defect_checks(defects_eff), _reasons(defects_eff)
+
+
+def test_m18_void_row_must_not_have_blank_trade_columns(sandbox: Path) -> None:
+    """M18：「作废」行**不是免检区** ⇒ 成交三列留空必须报红（逃逸口堵死）。"""
+    header, rows = _read_rows(sandbox)
+    void_rows = _status_rows(header, rows, "作废")
+    assert void_rows, "夹具里应当存在「作废」行 ⇒ 夹具失效"
+    traded_idx = list(header).index("是否成交")
+    price_idx = list(header).index("成交价")
+    amount_idx = list(header).index("成交金额")
+    for blank_idx, blank_name in ((price_idx, "成交价"), (amount_idx, "成交金额"), (traded_idx, "是否成交")):
+        broken = [list(row) for row in rows]
+        broken[void_rows[0]][blank_idx] = ""
+        _write_rows(sandbox, list(header), broken)
+        defects, _ = TOOL.analyze(str(sandbox))
+        assert defects, "作废行 %s 留空却没人报错 ⇒ 作废行成了免检区" % blank_name
+        assert "H-成交一致性" in _defect_checks(defects), _reasons(defects)

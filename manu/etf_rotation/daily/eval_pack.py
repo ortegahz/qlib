@@ -547,6 +547,36 @@ def _research_chain_costs() -> dict:
     }
 
 
+def _broker_measured_layer() -> dict:
+    """读**实测券商费率档案**（`daily_config.BROKER_FEE_PROFILE`）—— 评估包**第五层**。
+
+    🔴 2026-12-01（用户 2026-11-30 交割单实测 · 平安证券 · 万 2.32 · 未免五）：
+       这是**实测**费率（不是估计值、也不是研究链口径）⇒ 评估时**优先**看这一层。
+    🔴 **读不到就如实说读不到**（`{"available": False, "note": ...}`）：
+       **不许编**（不许拿估计值顶替实测值）、**不许静默失败**（不许悄悄少一层）。
+    """
+    try:
+        import daily_config as DC  # noqa: PLC0415
+    except Exception as exc:  # noqa: BLE001 —— 读不到本身也是「结论」
+        return {
+            "available": False,
+            "note": (
+                "每日链 `daily_config` 不可导入（"
+                f"{type(exc).__name__}: {exc}）⇒ 实测费率档缺失"
+            ),
+        }
+    profile = getattr(DC, "BROKER_FEE_PROFILE", None)
+    if not isinstance(profile, dict) or not profile:
+        return {
+            "available": False,
+            "note": (
+                "每日链 `daily_config.BROKER_FEE_PROFILE` 缺失或为空"
+                " ⇒ 实测费率档缺失（**不许**用估计值顶替）"
+            ),
+        }
+    return dict(profile)
+
+
 def build_cost_assumption(
     card: dict,
     node_reprice: dict,
@@ -554,7 +584,7 @@ def build_cost_assumption(
     asof: str,
     plan: dict | None = None,
 ) -> dict:
-    """把**三档成本口径**并列到一处（**单一权威出处**）。
+    """把**五层成本口径**并列到一处（**单一权威出处**）。
 
     🔴 本件**不改任何既有件的费用计算**（那是生产口径的事）⇒ 只做**并列披露 + 缺口量化**。
     """
@@ -568,6 +598,8 @@ def build_cost_assumption(
     card_slip = _fnum(constraints.get("slippage_rate"))
     stamp = _fnum(constraints.get("stamp_duty_rate"))
 
+    broker = _broker_measured_layer()
+
     layers: dict[str, Any] = {
         "research_backtest": research,
         "execution_card": {
@@ -575,6 +607,7 @@ def build_cost_assumption(
             "min_commission": card_min,
             "slippage_rate": card_slip,
             "stamp_duty_rate": stamp,
+            "transfer_fee_rate": _fnum(constraints.get("transfer_fee_rate")),
             "note": (
                 "🔴 每日链执行卡口径：**含 5 元最低佣金下限**；"
                 "ETF 买卖双向免印花税 ⇒ 卖出侧**不再叠加印花税**（与研究链口径同源）"
@@ -589,6 +622,7 @@ def build_cost_assumption(
         "final_plan_actions": {
             "note": "🔴 计划件 ``actions[].est_fee`` 同样按直算口径（与 node_reprice 一致）",
         },
+        "broker_measured": broker,
     }
 
     plan_actions = plan.get("actions") if isinstance(plan, dict) else None
@@ -641,6 +675,47 @@ def build_cost_assumption(
             f"🔴 **5 元下限的统治区间**：单笔成交额 < {threshold:,.2f} 元时，"
             f"实盘佣金恒为 5.00 元 ⇒ **回测的 {research_rate} 成本率对本账户系统性低估**"
         )
+
+    # 🔴 2026-12-01：**实测口径（券商交割单）vs 研究链口径（回测冻结件）**的缺口量化
+    if broker.get("available"):
+        measured_rate = _fnum(broker.get("commission_rate"))
+        measured_min = _fnum(broker.get("min_commission"))
+        research_commission = _fnum(research.get("commission_one_side"))
+        research_min = _fnum(research.get("min_commission_cashflow"))
+        if measured_rate and research_commission:
+            rate_gap = measured_rate - research_commission
+            rate_gap_pct = rate_gap / research_commission * 100.0
+            measured_min_val = 0.0 if measured_min is None else measured_min
+            research_min_val = 0.0 if research_min is None else research_min
+            min_gap = measured_min_val - research_min_val
+            sample = next((row for row in per_order if row.get("amount")), None)
+            if sample:
+                amount = float(sample["amount"])
+                measured_fee = max(amount * measured_rate, measured_min_val)
+                research_fee = amount * research_commission
+                example = (
+                    f"；以本卡首笔 {amount:,.2f} 元为例 ⇒ 实测 {measured_fee:.2f} 元/笔"
+                    f" vs 研究链 {research_fee:.2f} 元/笔"
+                    f" ⇒ **每笔低估 {measured_fee - research_fee:.2f} 元**"
+                )
+            else:
+                example = ""
+            disagreements.append(
+                f"🔴 **实测口径 vs 研究链口径**：实测（{broker.get('measured_on')} "
+                f"{broker.get('broker')} 交割单）佣金 {measured_rate} ＋ **未免五**"
+                f"（最低 {measured_min_val} 元/笔）vs 研究链现金流 "
+                f"`ETF_COMMISSION={research_commission}` ＋ "
+                f"`ETF_MIN_COMMISSION={research_min_val}`（免 5 元）"
+                f" ⇒ 费率差 {rate_gap:+.6f}（{rate_gap_pct:+.2f}%）、"
+                f"最低佣金差 {min_gap:+.2f} 元/笔{example}"
+                f" ⇒ **回测口径对本账户系统性低估真实摩擦**"
+            )
+        else:
+            disagreements.append(
+                "🔴 **实测口径 vs 研究链口径的缺口无法量化**：实测档案在，"
+                "但研究链 `ETF_COMMISSION` / `ETF_MIN_COMMISSION` **读不到**"
+                " ⇒ 差额**未知**（**不许**用估计值顶替）"
+            )
 
     return {
         "asof": asof,
@@ -858,12 +933,13 @@ def write_eval_pack(
                 "caliber": "actual_* 五列**只能来自券商成交回单** ⇒ 不许用参考价回填",
             },
             "cost_assumption.json": {
-                "purpose": "维度④的成本口径**单一权威出处**（三档并列 + 缺口量化）",
+                "purpose": "维度④的成本口径**单一权威出处**（五层并列 + 缺口量化）",
                 "layers": [
                     "research_backtest",
                     "execution_card",
                     "node_reprice",
                     "final_plan_actions",
+                    "broker_measured",
                 ],
             },
             "nav_history_snapshot.csv": {

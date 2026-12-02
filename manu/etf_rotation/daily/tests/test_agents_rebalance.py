@@ -280,7 +280,7 @@ def test_card_sell_fee_excludes_stamp_duty():
        且每日链与研究链**不同源**（研究链 `manu/etf_rotation/config.py:245`、
        `backtest.py:8` 都写明「ETF 免印花税」）。
     独立手算（**期望值是字面量，不取被检对象自述**）：
-      金额 1,000 元 ⇒ 佣金 1,000 × 0.0003 = **0.30 元** < 5 元下限 ⇒ 费 = **5.00 元**；
+      金额 1,000 元 ⇒ 佣金 1,000 × 0.000232 = **0.232 元** < 5 元下限 ⇒ 费 = **5.00 元**；
       旧口径卖出再加 1,000 × 0.001 = 1.00 元 ⇒ 卖出费 **6.00 元**（**必须不再出现**）。
     """
     buy = _card(
@@ -325,11 +325,11 @@ def test_card_constraints_disclose_zero_stamp_duty():
 def test_est_fee_large_amount_no_stamp_duty():
     """🔴 P2：**费率档**（不是下限档）同样免印花税。
 
-    独立手算：金额 100,000 元 ⇒ 佣金 100,000 × 0.0003 = **30.00 元** > 5 元下限 ⇒ 费 = **30.00 元**；
-    旧口径卖出再加 100,000 × 0.001 = 100.00 元 ⇒ 卖出费 **130.00 元**（**必须不再出现**）。
+    独立手算：金额 100,000 元 ⇒ 佣金 100,000 × 0.000232 = **23.20 元** > 5 元下限 ⇒ 费 = **23.20 元**；
+    旧口径卖出再加 100,000 × 0.001 = 100.00 元 ⇒ 卖出费 **123.20 元**（**必须不再出现**）。
     """
-    assert AR._est_fee(100000.0, "buy") == pytest.approx(30.0)
-    assert AR._est_fee(100000.0, "sell") == pytest.approx(30.0)
+    assert AR._est_fee(100000.0, "buy") == pytest.approx(23.2)
+    assert AR._est_fee(100000.0, "sell") == pytest.approx(23.2)
 
 
 # ---------------------------------------------------------------- 变异反证（P2）
@@ -348,8 +348,8 @@ def test_est_fee_source_has_no_stamp_duty_branch():
 
 def test_sell_fee_assertion_has_teeth_legacy_stamp_duty(monkeypatch):
     """🔴 变异反证（**行为级**）：把 ``_est_fee`` 换回**旧口径**（卖出侧加千一印花税）
-    ⇒ 卖出费必须回到 6.00 元 / 130.00 元 ⇒ 「卖出费 == 买入费 == 5.00 元」与
-    「10 万元档卖出费 == 30.00 元」两条断言**必须转红**（否则它们就是摆设）。
+    ⇒ 卖出费必须回到 6.00 元 / 123.20 元 ⇒ 「卖出费 == 买入费 == 5.00 元」与
+    「10 万元档卖出费 == 23.20 元」两条断言**必须转红**（否则它们就是摆设）。
 
     🔴 变异体**自带 0.001 字面量**（不读 ``DC.STAMP_DUTY_RATE``）⇒ 变异的是**行为**，
        不是配置常量 ⇒ 反证的是「加税分支」这件事本身。
@@ -370,8 +370,8 @@ def test_sell_fee_assertion_has_teeth_legacy_stamp_duty(monkeypatch):
     mutated_card_fee = sell["orders"][0]["est_fee"]
     assert mutated_card_fee == pytest.approx(6.0)      # 旧口径：5.00 + 1,000×0.001
     assert mutated_card_fee != pytest.approx(5.0)      # ⇒ 与新口径**互斥** ⇒ 新断言有牙
-    assert AR._est_fee(100000.0, "sell") == pytest.approx(130.0)   # 旧口径：30.00 + 100.00
-    assert AR._est_fee(100000.0, "sell") != pytest.approx(30.0)
+    assert AR._est_fee(100000.0, "sell") == pytest.approx(123.20)  # 旧口径：23.20 + 100.00
+    assert AR._est_fee(100000.0, "sell") != pytest.approx(23.2)
 
 
 def test_card_missing_fields_become_none_with_warning():
@@ -575,7 +575,7 @@ def test_same_code_two_rows_merge_into_one_terminal_row():
     )
     # 🔴 P2（2026-11-27：ETF 卖出侧印花税归零）⇒ 现金终值按**免印花税**口径独立手算：
     #    卖出款 6,700 × 0.926 = 6,204.20
-    #    − 卖出佣金 max(6,204.20 × 0.0003, 5.00) = **5.00**
+    #    − 卖出佣金 max(6,204.20 × 0.000232, 5.00) = **5.00**
     #    − 卖出滑点 6,204.20 × 0.0001 = **0.62042**
     #    ⇒ 卖出净额 6,198.57958 ⇒ cash_end = 23,370.87 + 6,198.57958 = **29,569.44958**
     #    （旧口径多扣了一笔卖出印花税 6,204.20 × 0.001 = 6.2042 元 ⇒ 旧值 29,563.25；

@@ -114,7 +114,17 @@ def compute_overlap_pairs(
 
     返回（每对一条）：
         ``{"a","b","a_name","b_name","weight_overlap","corr120",
-           "theme_a","theme_b","same_theme","rule_conflict","screen_flag"}``
+           "theme_a","theme_b","same_theme","rule_conflict","screen_flag",
+           "weight_overlap_ready"}``
+
+    🔴 2026-12-01（用户拍板 · R2 fail-closed）：**`weight_overlap_ready`**
+       = 这一对的**成分权重数据是否齐全**（两侧都在成分快照里有成分行）。
+       【为什么必须有】`engine.filters._weight_overlap` 在任一侧权重图为空时
+       **返回 `0.0`** ⇒ 那个 `0.0` 与「真的不重合」**不可区分**
+       ⇒ 下游闸门会把「**查不到**」当成「重合度低」⇒ **前门拒掉、后门买进**
+       （真例 11-30：159547 与 512890/563020 实测 96%~98% 重合，
+         但若 159547 在成分快照里没有成分行 ⇒ 重合度被算成 0.0 ⇒ 顺延把它买了进来）。
+       ⇒ 这里显式给出**就绪标记** ⇒ 调用方据此 **fail-closed**（不许买）。
 
     🔴 `rule_conflict` = **规则层现役判据**（复用 `build_theme_and_conflicts` 的
        `conflicts` 集合：重叠 ≥ 0.90 **或** corr120 ≥ 0.95）；
@@ -154,7 +164,13 @@ def compute_overlap_pairs(
     pairs: list[dict] = []
     for i, a in enumerate(uniq):
         for b in uniq[i + 1:]:
-            overlap = float(_weight_overlap(wmap.get(a, {}), wmap.get(b, {})))
+            #: 🔴 2026-12-01：**这一对的成分权重数据齐不齐**（⇒ 重合度**能不能核验**）。
+            #:    `wmap` 里没有这只 ETF ＝ 成分快照里**没有它的成分行** ⇒ 权重图为空
+            #:    ⇒ `_weight_overlap` 只能吐 `0.0` ⇒ 「查不到」被当成「不重合」
+            #:    ⇒ **必须**把「齐不齐」显式告诉调用方（fail-closed 的唯一依据）。
+            _wa = wmap.get(a) or {}
+            _wb = wmap.get(b) or {}
+            overlap = float(_weight_overlap(_wa, _wb))
             corr = 0.0
             if a in corr_map.index and b in corr_map.columns:
                 try:
@@ -180,6 +196,8 @@ def compute_overlap_pairs(
                 "a_name": name_map.get(a, ""),
                 "b_name": name_map.get(b, ""),
                 "weight_overlap": round(overlap, 6),
+                #: 🔴 2026-12-01：成分数据**缺失 ⇒ 重合度核验不了**（见上文 docstring）
+                "weight_overlap_ready": bool(_wa) and bool(_wb),
                 "corr120": round(corr, 6),
                 "theme_a": theme_a,
                 "theme_b": theme_b,

@@ -15,7 +15,8 @@
 #     * **不 commit / 不 push / 不改服务器代码**（只跑工程里的既有脚本）；
 #     * **不碰别人的 session**：单核 + nice 降优先级、**不 kill 任何进程**、
 #       不写别人的目录；
-#     * 观察态：不开 --live-trade ⇒ 执行卡挂单禁用、不发信、不下单。
+#     * 观察态（默认）：不开 --live-trade ⇒ 执行卡挂单禁用、不发信、不下单。
+#     * 实盘态：`LIVE_TRADE=1` ⇒ 步骤 2 的统一流水线带 `--live-trade` ⇒ 执行卡可下单、允许发信。
 #
 #   用法（服务器）：
 #     setsid nohup bash manu/tools/server_full_pipeline_run.sh \
@@ -46,6 +47,21 @@ SUMMARY="$LOG_DIR/summary.md"
 ASOF_PIPE="${ASOF_PIPE:-2026-11-09}"
 #: 研究链基线的 asof（**不许动**：文件名/日历下标不变 ⇒ 指纹表登记项集合恒定）
 ASOF_BASE="${ASOF_BASE:-2026-11-03}"
+#: 🔴 2026-11-30 新增：**实盘态开关**（`LIVE_TRADE=1` ⇒ 步骤 2 的统一流水线带 `--live-trade`
+#:    ⇒ 执行卡**可下单**、允许发信）。**缺省 0 = 观察态** ⇒ 与本开关引入前的行为**逐位一致**。
+#:    铁律：实盘态只改**这一个副作用开关**，其余参数（asof / 跳过基线 / 日历 / 数据根）**不许顺带改**。
+LIVE_TRADE="${LIVE_TRADE:-0}"
+case "$LIVE_TRADE" in
+  0|1) ;;
+  *) echo "[FATAL] LIVE_TRADE 只能是 0/1（收到：$LIVE_TRADE）" >&2; exit 2 ;;
+esac
+if [ "$LIVE_TRADE" = "1" ]; then
+  LIVE_FLAG="--live-trade"
+  MODE_DESC="实盘态（--live-trade）"
+else
+  LIVE_FLAG=""
+  MODE_DESC="观察态（未开 --live-trade）"
+fi
 
 #: 🔴 **2026-11-16 真机事故（必须钉在这里，不许依赖调用方的 shell）**：
 #:    服务器工程目录 `/tmp/pycharm_project_3b68a403` **无 .git** ⇒ `import qlib` 会退到
@@ -87,7 +103,11 @@ write_summary(){
     echo
     echo "## 口径声明"
     echo
-    echo "- 本轮是**观察态**（未开 \`--live-trade\`）：执行卡**结构性挂单禁用**、**不发信**、**不下单**。"
+    if [ "$LIVE_TRADE" = "1" ]; then
+      echo "- 🔴 本轮是**实盘态**（\`--live-trade\`）：执行卡**可下单**、允许发信（**仍由人工下单**）。"
+    else
+      echo "- 本轮是**观察态**（未开 \`--live-trade\`）：执行卡**结构性挂单禁用**、**不发信**、**不下单**。"
+    fi
     echo "- 全程未 commit / 未 push；服务器代码由本地 \`sync_to_server.sh\` rsync 同步。"
     echo
     echo "## 快照速览（自动追加）"
@@ -187,11 +207,11 @@ else
 fi
 
 # ---- 步骤 2：统一流水线真实跑（--full：取数 + 换库 + S 层 + LLM）----------
-say "=== 步骤 2/5：统一流水线真实跑（--full，asof=$ASOF_PIPE，观察态，LLM 开）==="
+say "=== 步骤 2/5：统一流水线真实跑（--full，asof=$ASOF_PIPE，$MODE_DESC，LLM 开）==="
 mkdir -p "$LOG_DIR/step2_pipeline"
 run_full(){
   say "   → $1"
-  nice -n 10 "$QL_PY" manu/etf_rotation/daily/main.py --asof "$ASOF_PIPE" --full \
+  nice -n 10 "$QL_PY" manu/etf_rotation/daily/main.py --asof "$ASOF_PIPE" --full $LIVE_FLAG \
       >> "$LOG_DIR/step2_pipeline/pipeline.log" 2>&1
   local rc=$?
   say "   退出码=$rc"

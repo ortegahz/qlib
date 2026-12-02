@@ -708,6 +708,62 @@ def _is_conditional(sentence: str) -> bool:
     return False
 
 
+#: 条件从句的**引导词**（子句以这些词开头 ⇒ 这个子句是条件从句）。
+_COND_CLAUSE_HEADS: tuple[str, ...] = ("若", "如果", "假如", "倘若", "一旦", "除非")
+
+#: 🔴 2026-12-02（真机 `snapshots/20261202_085904` 实证 · **误伤**）：
+#:    「**弱化前缀** ＋ 否决动词」（「宁可不买」/「情愿不买」/「最好不买」/「可以不买」）
+#:    ⇒ 这是**偏好/风控指令**，**不是**一票否决。
+#:    ⚠️ 只在**同一个判定单元里、且动词之前还有条件词**时才作废（见 `_reject_verb_hits`）
+#:    ⇒ 裸的「宁可不买 X」（没有前置条件）仍按裁决处理（不许漏真否决）。
+_REJECT_HEDGE_PREFIXES: tuple[str, ...] = ("宁可", "情愿", "最好", "可以")
+
+#: 条件从句里的**结果标记**：出现它 ⇒ 这个子句是「若…则…」的**后果句**
+#:    ⇒ 里面的否决动词是**真裁决**，不许被条件句豁免吞掉。
+_COND_CONSEQUENCE_MARKS: tuple[str, ...] = ("则", "便", "将", "就", "那么")
+
+#: 🔴 2026-12-01（复审 · 真机口径补漏）：**动词之前**才认的后果标记。
+#:    「则/便/将/就/那么」在**动词之后**时不能救「若…」从句（那是尾词），
+#:    但「**我会**否决」「**我要**否决」「**会**剔除」这类**未来助动词**写在
+#:    动词**之前** ⇒ 同样是「若…（则）…」的**后果句** ⇒ 是真裁决 ⇒ 不豁免。
+#:    ⚠️ 只在「动词之前」判 ⇒ 「**不要买**」里的「要」（动词**内部**）不算后果标记
+#:    ⇒ 「若 MA60 破了不要买 512800」仍按条件句豁免（不误伤）。
+_COND_LEAD_CONSEQUENCE_MARKS: tuple[str, ...] = ("则", "便", "将", "就", "那么", "会", "要")
+
+
+def _is_conditional_clause(clause: str) -> bool:
+    """这个**子句**是不是「纯条件从句」（条件性表态 ⇒ 不是本轮裁决）。
+
+    🔴 2026-11-30（真机 `snapshots/20261130_170659` 实证 · **根因 B**）：
+    #    真机原句（研究经理结论段，**逐字**）：
+    #      「……563020 的 E 是 **+0.6018 不是负数**，……但结论不变：不买，
+    #        **若被递补我投否决票**（与 512890 成分重叠 0.974、相关性 0.984）。」
+    #    ⇒ 「若被递补我投否决票」是**条件从句**（条件性表态：万一被递补我才投否决票）
+    #    ⇒ **不是**本轮裁决 ⇒ 括号里的 512890 只是**重叠度对比的提及**
+    #    ⇒ 旧口径按「动词在代码之前 ⇒ R2 头作用域」把 512890 拉进否决作用域 ✗✗
+    #      （TA 的「不否决」名单里明明写着 512890 ⇒ 真误伤）。
+    # ⇒ 口径：**子句以条件词开头**且**没有结果标记**（「则/便/将/就/那么」）
+    #    ⇒ 纯条件从句 ⇒ 里面的否决动词作废。
+    # ⚠️ 「若…**则**…」这种**带后果**的写法 ⇒ 否决动词是**真裁决** ⇒ 不豁免
+    #    （否则「若破 MA60 则不买 515650」这种真否决会被放过）。
+    # ⚠️ 「不满足条件即剔除 X」是**既成**否决（`_is_definitive_rejection`）⇒ 不豁免。
+    """
+    text = re.sub(r"^[\-\*\+>#\s]*", "", (clause or "").strip())
+    if not text.startswith(_COND_CLAUSE_HEADS):
+        return False
+    if any(mark in text for mark in _COND_CONSEQUENCE_MARKS):
+        return False
+    # 🔴 2026-12-01（复审）：**动词之前**若出现后果助动词（「我会否决」「我要否决」
+    #    「会剔除」）⇒ 这是「若…（则）…」的后果句 ⇒ 真裁决 ⇒ 不豁免。
+    #    ⇒ 只看动词**之前**那段 ⇒ 「不要买」里的「要」（动词内部）不算。
+    hits = _reject_verb_hits(text)
+    if hits:
+        head = text[:min(pos for pos, _verb in hits)]
+        if any(mark in head for mark in _COND_LEAD_CONSEQUENCE_MARKS):
+            return False
+    return not _is_definitive_rejection(text)
+
+
 #: 🔴 2026-11-10：文档级章节的**编号模式**（中文序数 / 阿拉伯数字 ＋ 顿号）。
 #:   例：「六、最终交易决定（原始输出）」「七、附录」「3. 复盘」⇒ 命中。
 #:   例：「Executive Summary」「Investment Thesis」⇒ **不命中**（LLM 自己写的内嵌小标题）。
@@ -1798,6 +1854,28 @@ def _reject_verb_hits(text: str) -> list[tuple[int, str]]:
                 _seg = re.split(r"[，,。；;\n]", _after)[0]
                 if not _CODE_RE.search(_seg):
                     continue
+            # 🔴 2026-12-02（真机 `snapshots/20261202_085904` 实证 · **误伤真认可**）：
+            #    真机原句（研究经理段，**逐字**）：
+            #      「3) 515650 —— 买入,标准 16% 槽位,但因放量 1.83 倍、池内分位 100%
+            #        （全池最拥挤）:分 2 笔、限价、避开开盘与尾盘放量时段;
+            #        **若**当日折溢价明显高于历史中位 0.08%,**宁可不买**、当日留现金,
+            #        等回落再补,权重口径不变。」
+            #    ⇒ 「若 X ⇒ 宁可不买」是**条件性不认可**（风控触发器），**不是一票否决**；
+            #      同一份决策件里 TA 明写「认可名单只留 512800、512890、**515650** 三只」
+            #      且「**保留** 512890 …与 **515650**」⇒ 旧口径把 515650 判成否决
+            #      ⇒ **误伤真认可** ⇒ 目标组合少一只、权益被压到 34.56%（上限 35% 已用满）。
+            #    ⇒ 口径：**「条件词 ＋ 弱化词 ＋ 否决动词」** 同单元 ⇒ 条件性表态 ⇒ 命中作废。
+            #    ⚠️ 只在**动词之前**那段同时满足「有条件词」＋「紧邻弱化词」时才作废：
+            #      · 「若破 MA60 **则**不买 515650」⇒ 有后果标记 ⇒ 是**真裁决**（`_is_conditional_clause` 负责）
+            #      · 「515650 —— 宁可不买」（**没有**前置条件词）⇒ 裸偏好仍按裁决处理
+            #        （方向保守：只摘「条件性」的假否决，不许漏真否决）。
+            if m.group(0) in ("不买", "不建仓", "不要买"):
+                _pre = text[:m.start()]
+                if (
+                    any(_pre.endswith(h) for h in _REJECT_HEDGE_PREFIXES)
+                    and any(c in _pre for c in _COND_CLAUSE_HEADS)
+                ):
+                    continue
             out.append((m.start(), m.group(0)))
     out.sort()
     return out
@@ -2017,6 +2095,223 @@ _MD_REF_METRIC_RE = re.compile(
     r"(?P<code>[1-9]\d{5})\s*[（(]\s*(?:相关性|相关度|相关系数|重叠度|重合度|"
     r"重叠|重合|相似度|重复度|替代性)"
 )
+
+
+#: 括注边界：`（…）` / `(…)` 里的代码默认是「提及」（举例 / 对比 / 证据枚举），
+#: 不是本句的**裁决对象**。
+#:
+#: 真机原句（`snapshots/20261130_170659` 研究经理结论段，根因 A）：
+#:   「……一边**拒绝**把**同一类证据**（**515450** E=0.7401、动量 +6.52%、
+#:     站上 MA60、覆盖度 1.00；515650 E=0.5996、动量 +8.74%；
+#:     512890 E=0.6098、动量 +5.08%）用于新仓。」
+#: ⇒ 语义：批评论证逻辑（拒绝把**证据**用于新仓），**不是**否决 515450 本体。
+#: ⇒ 旧口径：子句按「，/；」切分后，「拒绝」与 `515450` 落在**同一并列项**
+#:    且在 `_REJECT_WINDOW=40` 内 ⇒ R1「同项内」直接命中 ⇒ 假否决。
+#: ⇒ 现在：落在**旁注括注**里的代码只是**提及** ⇒ 不作否决主体。
+#: ⚠️ 括注**紧跟**在否决动词后面时（「否决（512800、515650）」）它是动词的
+#:    **宾语表** ⇒ 仍然算裁决对象（不许因本条而漏掉真否决）。
+#: ⚠️ 括注**紧邻在**否决动词**前面**时（「同族银行替代品（515020/516310/512820）
+#:    一律不买」）它是动词的**主语表** ⇒ 同样算裁决对象
+#:    （🔴 2026-12-01 修：见 `_paren_is_subject_list`）。
+_PAREN_SPAN_RE = re.compile(r"[（(][^（()）]*[)）]")
+
+#: 括注与**后随**否决动词之间允许出现的**填充词**（副词/助词/连词）。
+#: 🔴 只收「不改变语义指向」的词 ⇒ 「的」「因为」「原因」之类**不许**放进来
+#:    （那些词说明这个括注是**旁注**，不是动词的**主语表**）。
+_PAREN_SUBJECT_FILLER: tuple[str, ...] = (
+    "一律", "全部", "一并", "统一", "本轮", "今天", "最终", "不再", "同样", "直接",
+    "全", "都", "均", "也", "还", "就", "则", "且", "并",
+)
+
+#: 括注里**只有代码**的判据：去掉全部 6 位代码 ＋ 分隔符后**没有余字**
+#:    ⇒ 这个括注是「**标的清单**」（不是「证据 / 对比枚举」）。
+#: 🔴 2026-12-01（复审）：**并列连接词**也算「标的清单」的分隔符
+#:    （`（512820 与 563020）` / `（A 和 B）` ⇒ 仍是**清单**，不是「证据枚举」）
+#:    ⇒ 与 `_NON_REJECT_ENUM_GAP` 的分隔符表同源。
+_PAREN_LIST_SEP_RE = re.compile(r"[\s、，,/／;；:：()（）\[\]【】*`_~]")
+
+#: 纯代码清单里的**列举连接词**（「与/和/及/跟/或/等/以及」）⇒ 也算分隔符。
+#: 🔴 2026-12-01 复审实证（`§十四.168` 同日复现）：TA 决策纪要**通篇 markdown**
+#:    （语料里 6 位代码共出现 30,804 次，其中 **10,435 次（33.9%）被 `**`/`` ` `` 包裹**）
+#:    ⇒ 不剥 markdown ⇒ 「（**515020**/**516310**）」被误判成「证据括注」
+#:    ⇒ **三只真否决全漏放**（相对 HEAD 是回归）。
+#: 🔴 「等」「或」同理：「（515020/516310/512820 **等**）」「（515020 **或** 516310）」
+#:    仍是**标的清单** ⇒ 不许降级成「提及」。
+_PAREN_LIST_WORD_RE = re.compile(r"以及|与|和|及|跟|或|等")
+
+#: 括注**左边**紧邻的否定词（⇒ 那个否定管的是**动词**，不是括注里的代码
+#:    ⇒ 括注不许被升格成「主语表」）。
+#: 🔴 2026-12-01 复审实证：「不（512820）剔除。」/「未（512820）剔除。」
+#:    ⇒ 否定词落在**括注左边** ⇒ `_reject_verb_hits`（只看尾切片）**看不见**它
+#:    ⇒ 括注被误升成主语表 ⇒ **本条修复新引入的假否决**。
+_PAREN_LEFT_NEGATIONS: tuple[str, ...] = (
+    "不", "未", "无", "非", "没", "别", "莫", "勿", "甭",
+)
+
+
+def _paren_spans(text: str) -> list[tuple[int, int]]:
+    """本句里所有**括注**的 (起点, 终点)（句内相对下标）。"""
+    return [(m.start(), m.end()) for m in _PAREN_SPAN_RE.finditer(text or "")]
+
+
+def _paren_is_verb_object(sentence: str, start: int, end: int | None = None) -> bool:
+    """这个括注是不是否决动词的**宾语表**（⇒ 它是裁决对象，不是旁注）。
+
+    🔴 2026-12-01（复审 · 真机口径补漏 · 违反 `rules.md §十四.166` 铁律四）：
+       「紧跟」**不许**按**字面零间隔**判 ⇒ 「否决以下标的（512820、563020）」
+       里的**两只真被否决的标的**会被整段降级成「提及」⇒ **真否决漏放**
+       ⇒ 被否决的 ETF 可能直接进买单（实盘事故面）。
+    ⇒ 放宽为「**直接宾语**」判据（对称于 `_paren_is_subject_list` 的主语表判据）：
+       ① 动词与括注之间**只有宾语中心语**（**无代码 / 无否决动词 / 不跨子句**）；
+       ② 括注里**只有代码**（`_paren_is_code_list`）⇒ 它是「标的清单」。
+    ⇒ 「证据 / 对比枚举」仍由 ② 排除（`同一类证据（515450 E=0.7401…）`
+       / `（与 512890 成分重叠 0.974…）` ⇒ 括注里**不只有代码** ⇒ 仍是旁注）。
+    """
+    for _verb, rx in _REJECT_VERB_RES:
+        for m in rx.finditer(sentence, 0, start):
+            if not sentence[m.end():start].strip(" \t\r\n*`_~（("):
+                return True
+            if end is None:
+                continue
+            if not _paren_is_code_list(sentence[start:end]):
+                continue
+            if _gap_is_object_head(sentence, m.end(), start):
+                return True
+    return False
+
+
+#: 动词与括注之间允许出现的**宾语中心语**的最大字数（长于此 ⇒ 视为旁注）。
+_PAREN_OBJECT_GAP_MAX = 12
+
+
+def _gap_is_object_head(sentence: str, verb_end: int, paren_start: int) -> bool:
+    """动词与括注之间**只有宾语中心语**（⇒ 这个括注是动词的**宾语表**）。
+
+    🔴 判据（缺一不可 ⇒ 口径收紧，不许把**证据括注**误升成裁决对象）：
+      ① 间隔里**没有代码**（否则那是另一个主体）；
+      ② 间隔里**没有否决动词**（否则那是另一个裁决）；
+      ③ 间隔里**不跨子句**（`，`/`；`/`.`/换行 ⇒ 那是另一个子句的宾语）；
+      ④ 间隔**够短**（≤ `_PAREN_OBJECT_GAP_MAX`）⇒ 兜底防长句误判。
+    """
+    gap = sentence[verb_end:paren_start]
+    if len(gap) > _PAREN_OBJECT_GAP_MAX:
+        return False
+    if _CODE_RE.search(gap):
+        return False
+    if _reject_verb_hits(gap):
+        return False
+    if re.search(r"[，,；;。！？!?\n]", gap):
+        return False
+    return True
+
+
+def _paren_is_code_list(inner: str) -> bool:
+    """这个括注里**只有代码**（⇒ 它是「标的清单」，不是「证据 / 对比枚举」）。"""
+    text = _CODE_RE.sub("", inner or "")
+    text = _PAREN_LIST_WORD_RE.sub("", text)
+    return not _PAREN_LIST_SEP_RE.sub("", text).strip()
+
+
+def _paren_has_left_negation(sentence: str, start: int) -> bool:
+    """这个括注**左边**紧邻的是不是**否定词**（⇒ 不许升格成「主语表」）。"""
+    left = (sentence[:start] or "").rstrip(" \t\r\n*`_~")
+    return bool(left) and left[-1] in _PAREN_LEFT_NEGATIONS
+
+
+def _paren_is_nested(sentence: str, start: int) -> bool:
+    """这个括注是不是**嵌在另一个括注里面**（⇒ 不许单独降级成「提及」）。
+
+    🔴 2026-12-01 复审实证：`剔除 512820（515020、516310（512800））`
+       ⇒ `_PAREN_SPAN_RE` **不支持嵌套** ⇒ 外层括注**不被识别**
+       ⇒ 只有内层 `（512800）` 被识别为括注 ⇒ 被降级成「提及」
+       ⇒ `512800` **真否决漏放**（相对 HEAD 是回归）。
+    ⇒ 口径：**嵌在**别个括注里的括注**不单独降级**（它的归属由外层决定）。
+    """
+    depth = 0
+    for ch in (sentence[:start] or ""):
+        if ch in "（(":
+            depth += 1
+        elif ch in "）)":
+            depth -= 1
+    return depth > 0
+
+
+def _paren_is_verb_subject(sentence: str, end: int) -> bool:
+    """这个括注是不是**紧邻在**某个否决动词**前面**（⇒ 它是动词的**主语表**）。
+
+    🔴 2026-12-01（历史真机件 `_backup_preML2_20261105T0305` 实证 · 根因 C）：
+       「……563020、511660、511990 及同族银行替代品（**515020/516310/512820**）
+         **一律不买**。」
+       ⇒ 括号里的三只是「同族银行替代品」的**同位语** ⇒ 正是**被否决的那三只**
+       ⇒ 旧口径只豁免「括注**紧跟**动词」（宾语表）⇒ 这条**主语表**形态的真否决
+          被降级成「提及」⇒ **真否决被漏放**（违反 `rules.md §十四.166` 铁律四
+          「只许减少误伤不许放宽真否决」）。
+    ⇒ 口径：括注**紧邻**在否决动词**前面**（中间只许有副词/助词）
+       ⇒ 它是动词的**主语表** ⇒ **仍然算裁决对象**。
+    ⚠️ 必须同时满足「括注里**只有代码**」（见 `_paren_is_subject_list`）⇒ 否则
+       「159207（E 0.032、最终分 -0.1155、与 515450 相关性 0.834）排除」这种
+       **证据括注**会被误升成裁决对象（它只是**提及**）。
+    """
+    tail = (sentence[end:] or "").lstrip(" \t\r\n*`_~")
+    # 🔴 **反复剥离**（不是只剥一次）：「都一律不买」要剥掉「都」**再**剥掉「一律」
+    #    ⇒ 动词才落到位置 0 ⇒ 单次剥离会把「一律」漏掉（动词停在位置 2 ⇒ 判不出）。
+    for _ in range(len(_PAREN_SUBJECT_FILLER)):
+        before = tail
+        for filler in sorted(_PAREN_SUBJECT_FILLER, key=len, reverse=True):
+            if tail.startswith(filler):
+                tail = tail[len(filler):].lstrip(" \t\r\n*`_~")
+        if tail == before:
+            break
+    return any(pos == 0 for pos, _verb in _reject_verb_hits(tail))
+
+
+def _paren_is_subject_list(sentence: str, start: int, end: int) -> bool:
+    """这个括注是不是**否决动词的主语表**（⇒ 它是裁决对象，不是旁注）。
+
+    🔴 三道判据**缺一不可**（⇒ 口径收紧，不许因本条放进假否决）：
+      ① 括注里**只有代码**（⇒ 它是「标的清单」，不是「证据 / 对比枚举」）；
+      ② 括注**紧邻**在否决动词**前面**（中间只许有副词/助词）。
+      ③ 括注**左边**没有紧邻的**否定词**（⇒ 那个否定管的是动词，不是括注里的代码）。
+    """
+    return (_paren_is_code_list(sentence[start:end])
+            and _paren_is_verb_subject(sentence, end)
+            and not _paren_has_left_negation(sentence, start))
+
+
+def _paren_mention_positions(sentence: str) -> set[int]:
+    """落在「**旁注**括注」里的代码在**句内**的位置（⇒ 这些代码只是**提及**）。
+
+    「旁注」的四条判据（缺一不可 ⇒ 口径收紧，不许因本条漏掉真否决）：
+      ① 括注**起点**落在某个**真裁决子句**里（被反向语义护栏中和的子句不算）；
+      ② 括注**自带**否决动词时不算（「（否决 515450）」⇒ 它是裁决，不是旁注）；
+      ③ 括注**紧跟**否决动词时不算（「否决（512800、515650）」⇒ 它是宾语表）。
+      ④ 括注**紧邻在**否决动词**前面**时不算（「同族替代品（515020/516310/512820）
+         一律不买」⇒ 它是**主语表**）⇒ 🔴 2026-12-01 补（根因 C）。
+    """
+    out: set[int] = set()
+    # ⚠️ 只有**真裁决子句**才让括注变成「旁注」：
+    #    被**反向语义护栏**中和的子句（`一票否决权（涉及 512800）…剔除 512800`）
+    #    **不是**裁决 ⇒ 它的括注里的代码不许被降级成「提及」
+    #    （否则后面的真否决会被误放过）。
+    verdict_clauses = [
+        (cstart, cstart + len(clause))
+        for cstart, clause in _clauses(sentence)
+        if not _guarded(clause) and _reject_verb_hits(clause)
+    ]
+    for start, end in _paren_spans(sentence):
+        if _paren_is_nested(sentence, start):
+            continue        # **嵌在**别个括注里 ⇒ 归属由外层决定 ⇒ 不单独降级
+        if not any(cs <= start < ce for cs, ce in verdict_clauses):
+            continue        # 这个括注不挂在任何「裁决子句」上 ⇒ 不动它
+        if _reject_verb_hits(sentence[start:end]):
+            continue        # 括注**自带**否决动词 ⇒ 它是裁决（不是旁注）
+        if _paren_is_verb_object(sentence, start, end):
+            continue
+        if _paren_is_subject_list(sentence, start, end):
+            continue        # 括注是动词的**主语表** ⇒ 它是裁决对象（不是旁注）
+        for m in _CODE_RE.finditer(sentence, start, end):
+            out.add(m.start())
+    return out
 
 
 def _reference_codes(clause: str) -> set[str]:
@@ -2496,6 +2791,143 @@ _EXPLICIT_ITEM_RE = re.compile(
 )
 
 
+#: 「**显式不否决**」的否定词（**必须**是 `_REJECT_NEGATIONS` 的**子集** ⇒
+#:    把 `_REJECT_NEGATIONS` 清空 ⇒ 这层「名单」救援自动失效
+#:    ⇒ 既有变异反证（否定护栏承重）仍然成立）。
+#:    ⚠️ **刻意不含**「否决权 / 若一票否决 / 若否决 / 如否决」—— 那些是**条件句**
+#:       或**能力陈述**，不是「点名不否决」。
+#: 🔴 2026-12-01（复审）：**政策句 / 元评论句不许进「名单」层**。
+#:    「**不得**否决 X」= 规则陈述（不是「这只本轮不否决」的裁决）；
+#:    「**不是 / 不算 / 不构成**否决」= 对分类的**元评论**（同上）。
+#:    ⇒ 它们已由既有**子句级**护栏 `_REJECT_NEGATIONS` 覆盖（那一行本身不产出否决），
+#:      但**不许**再拿「名单」层的**跨段落覆盖权** ⇒ 否则「不得否决 512820」
+#:      会把同段的**真否决**整条吃掉（违反 `rules.md §十四.166` 铁律四）。
+_EXPLICIT_NON_REJECT_NEGATIONS: tuple[str, ...] = (
+    "不否决", "未否决", "无需否决",
+    "不正式否决", "未正式否决", "不再否决", "不再正式否决",
+    "并未否决", "不予正式否决", "不是正式否决",
+)
+
+#: 「不否决」后面**并列枚举**的分隔符（只认顿号 / 连接词 ⇒ **不认逗号**，
+#:    免得把「不否决 A，B 买」这种并列句里的 B 也一起豁免）。
+_NON_REJECT_ENUM_GAP = " \t\r\n*`_~、和与及跟/"
+
+
+def _enumerated_codes(text: str) -> list[str]:
+    """并列枚举里的代码（`A、B、C` / `A 与 B`）⇒ 遇到**非枚举**成分就停。"""
+    out: list[str] = []
+    pos = 0
+    for m in _CODE_RE.finditer(text):
+        if text[pos:m.start()].strip(_NON_REJECT_ENUM_GAP):
+            break
+        out.append(m.group(1))
+        pos = m.end()
+    return out
+
+
+def _explicit_non_reject_codes(
+    text: str, headings: list[tuple[int, str]]
+) -> dict[str, int]:
+    """「**显式不否决**」名单 ⇒ ``{代码: 该声明所在段落的**最高权威层级}``。
+
+    🔴 2026-11-30（真机 `snapshots/20261130_170659` 实证）：
+    #    研究经理结论段**逐字**写着：
+    #      「**不否决** 512890、159928、515450、515650、159547：入选五只之间
+    #        最大成分重叠 0.520、最大相关性 0.921，均未达规则层硬冲突阈值
+    #        （0.90 / 0.95），且 V2 冻结件同族上限=关；重复暴露用“权益上限+递延”
+    #        处理，而不是用否决权（否决会触发向更差标的顺延）。」
+    #    ⇒ 这**五只**本轮**明确不否决** ⇒ 不许进「TA 一票否决」名单。
+    # ⇒ 旧口径只把「不否决」当**子句级**护栏（那一行**本身**不产出否决）
+    #    ⇒ 同一份决策**别处**的「本轮不买（递延）」仍会把 512890 / 159928
+    #      写进否决名单 ⇒ 规则层被逼走**顺延补位** ⇒ 负分 ETF 被硬塞进买单。
+    # ⇒ 现在：**成批的**「显式不否决」（`不否决 A、B、C`）是**点名裁决**
+    #    （与既有的「点名裁决优先」同族）⇒ 被点名的代码**优先**于任何
+    #    **同级或更低**权威层级的否决推断。
+    # ⚠️ **权威层级可比**：若某只标的在**更高**层级（最终交易决定 40）被**真否决**
+    #    ⇒ 那条真否决**仍然生效**（不许因低层级的「不否决」把它放过）。
+    # ⚠️ 「**不得不否决 / 未尝不否决 / 无不否决**」是**强调句**（= 真否决）
+    #    ⇒ 强调区间里的命中**作废**（复用 `_REJECT_EMPHASIS_RE`）。
+    # ⚠️ **只认「名单」形态**（**两个以上**的并列代码）：单只的「不否决 X」
+    #    只是**一句点评**（`不否决 512800 的原因是…`）⇒ 仍由既有的**子句级**
+    #    否定护栏处理（那一行不产出否决）⇒ **不**升级成跨段落的点名裁决。
+    """
+    emphasis = [(m.start(), m.end()) for m in _REJECT_EMPHASIS_RE.finditer(text or "")]
+    out: dict[str, int] = {}
+    for neg in _EXPLICIT_NON_REJECT_NEGATIONS:
+        if neg not in _REJECT_NEGATIONS:
+            continue                      # 否定护栏被关掉 ⇒ 这层救援一起失效
+        for match in re.finditer(re.escape(neg), text or ""):
+            if any(start <= match.start() < end for start, end in emphasis):
+                continue                  # 强调句（「不得不否决」）= 真否决
+            tail = (text or "")[match.end():match.end() + 200]
+            codes = _enumerated_codes(tail)
+            if len(codes) < 2:
+                continue                  # 单只点评 ⇒ 不是「名单」
+            rank = _authority_rank(_section_at(headings, match.start()))
+            for code in codes:
+                out[code] = max(out.get(code, -1), rank)
+    return out
+
+
+#: 🔴 2026-12-01（复审 · 违反 `rules.md §十四.166` 铁律四）：
+#:    「**硬否决**」标记 = 作用在该标的上的**决定性否决动词**（`否决`）。
+#:    要排除掉的**不是**否决的写法：
+#:      · 否定式（`不投否决票` / `不否决`）⇒ 前缀 `不 / 未 / 无 / 非 / 没 / 别 / 莫`；
+#:      · 条件式（`一旦否决` / `若否决`）⇒ 前缀 `一旦 / 若 / 如果 / 假如 / 倘若 / 除非`；
+#:      · 暂缓式（`暂否决` / `拟否决`）⇒ 前缀 `暂 / 拟`；
+#:      · 能力陈述（`否决权`）⇒ `否决` 后面跟 `权`。
+_DECISIVE_VETO_RE = re.compile(
+    r"(?<!若)(?<!如果)(?<!假如)(?<!倘若)(?<!一旦)(?<!除非)"
+    r"(?<!不)(?<!未)(?<!无)(?<!非)(?<!没)(?<!别)(?<!莫)(?<!暂)(?<!拟)(?<!投)"
+    r"否决(?!权)"
+)
+
+#: 硬否决标记与该标的代码之间的最大距离（字）。
+_DECISIVE_VETO_WINDOW = 40
+
+
+def _has_decisive_veto_for(code: str, text: str) -> bool:
+    """这段文字里有没有**针对这只标的**的**硬否决**（`决定性否决动词`）。
+
+    🔴 用途：「**显式不否决名单**」**只许**救「软否决」（`本轮不买（递延）`），
+       **不许**救「硬否决」（`明确否决 512820`）⇒ 违反 §十四.166 铁律四
+       「新护栏只许把假否决摘掉，**一条真否决都不许放过**」。
+    ⇒ 判据：硬否决标记的**窗口**内（±`_DECISIVE_VETO_WINDOW`）出现该标的代码。
+    """
+    if not code or not text:
+        return False
+    for m in _DECISIVE_VETO_RE.finditer(text):
+        window = text[max(0, m.start() - _DECISIVE_VETO_WINDOW):
+                      m.end() + _DECISIVE_VETO_WINDOW]
+        if code in window:
+            return True
+    return False
+
+
+def _non_reject_rescues(
+    code: str,
+    non_reject_map: dict[str, int],
+    reject_rank: int,
+    reject_text: str,
+) -> bool:
+    """「显式不否决名单」能不能把这条否决救回来（⇒ 不进否决名单）。
+
+    🔴 口径（`rules.md §十四.166` 铁律三 + 铁律四）：
+      ① 名单层级 **≥** 否决出处层级 ⇒ 名单赢（既有口径，不许收窄）；
+      ② 🔴 2026-12-01（复审）**铁律四兜底**：名单**只许**救「软否决」；
+         若这条否决对**该标的**是**硬否决**（`明确否决 512820`）⇒
+         **名单不许压掉它** ⇒ 一条真否决都不许放过。
+    """
+    list_rank = non_reject_map.get(code, -1)
+    if list_rank < 0:
+        return False
+    if list_rank < reject_rank:
+        return False
+    if _has_decisive_veto_for(code, reject_text):
+        return False
+    return True
+
+
 def _explicit_item_verdicts(text: str) -> dict[str, tuple[str, int]]:
     """权威节里**逐只点名**的裁决条目 ⇒ ``{代码: (条目原文, 条目起点偏移)}``。
 
@@ -2783,11 +3215,19 @@ def _prose_hits(sentence: str) -> list[tuple[str, str]]:
         return []
     out: list[tuple[str, str]] = []
     prev_codes: list[tuple[int, str]] = []
+    # 🔴 2026-11-30（真机 `snapshots/20261130_170659` 实证 · 根因 A）：
+    #    **括注边界** —— 落在「旁注括注」里的代码只是**提及**（举例 / 对比 /
+    #    证据枚举）⇒ 不作否决主体 ⇒ 见 `_paren_mention_positions`。
+    paren_mentions = _paren_mention_positions(sentence)
     for cstart, clause in _clauses(sentence):
         if _guarded(clause):
             continue
         own_codes = [(cstart + m.start(), m.group(1)) for m in _CODE_RE.finditer(clause)]
         clause_verbs = _reject_verb_hits(clause)
+        # 🔴 2026-11-30（真机实证 · 根因 B）：**纯条件从句**里的否决动词是
+        #    「条件性表态」（「若被递补我投否决票」）⇒ **不是**本轮裁决。
+        if _is_conditional_clause(clause):
+            clause_verbs = []
         # 🔴 2026-11-11（真误伤 · G-TA1）：**让步/假设连词**管辖的否决动词剔除
         #    （「即使否决 515450」⇒ 假设 ⇒ 不判否决）。
         hypo_local = _hypothetical_verb_positions(clause, clause_verbs)
@@ -2836,7 +3276,8 @@ def _prose_hits(sentence: str) -> list[tuple[str, str]]:
         _meta_positions = (_span_code_positions(clause, _REFUSED_VETO_RE)
                            | _span_code_positions(clause, _META_VETO_RE))
         subjects = [(cpos, code) for cpos, code in own_codes
-                    if code not in _refs and (cpos - cstart) not in _meta_positions]
+                    if code not in _refs and (cpos - cstart) not in _meta_positions
+                    and cpos not in paren_mentions]
         if verbs:
             if subjects:
                 # 🔴 2026-11-11 修（真误伤）：子句内按顿号切成**并列项** ⇒
@@ -3027,12 +3468,18 @@ def extract_rejections(text: str) -> list[dict]:
     2. 单元内出现 **6 位 ETF 代码**（复用 `_CODE_RE` ⇒ 首位非 0，
        且不会被「0.006126」这类小数误伤）；
     3. 同子句（代码写在上一子句也算）出现剔除类动词 ⇒ 候选；
-    4. **四道豁免**（任一命中 ⇒ 不是否决）：
+    4. **七道豁免**（任一命中 ⇒ 不是否决）：
        ① **条件句**（复用既有 `_is_conditional`）；
        ② **买入意图**（条件买入 / 若…则买入 / 条件满足 / 视情况买入）；
        ③ **目标权重 > 0%**（表格行）；
        ④ **反向语义护栏**（否决权 / 不否决 / 若否决 …，**子句级**）与
-          **能力陈述**（必要时 / 任一 …）。
+          **能力陈述**（必要时 / 任一 …）；
+       ⑤ **纯条件从句**（`_is_conditional_clause`：子句以「若/如果/…**」开头且
+          **无**「则/便/将/就」后果标记 ⇒ 「若被递补我投否决票」是条件性表态）；
+       ⑥ **括注边界**（`_paren_mention_positions`：落在**旁注括注**里的代码只是
+          **提及**（举例 / 对比 / 证据枚举）⇒ 不是裁决对象）；
+       ⑦ **显式「不否决」名单**（`_explicit_non_reject_codes`：`不否决 A、B、C`
+          是**点名裁决** ⇒ 优先于**同级或更低**权威层级的否决推断）。
 
     🔴 `reason` = 命中单元原文（截断 ≤ 200 字）；`source_section` = 所在章节名。
     🔴 **不动既有语义**：`extract_final_decision` 等函数一字未改。
@@ -3049,6 +3496,13 @@ def extract_rejections(text: str) -> list[dict]:
     #      · 条目说买/减/持 ⇒ 这只**不是**被一票否决的（⇒ 不得进否决名单）
     #      · 条目说否决/不买/不建仓 ⇒ 这只**必须**进否决名单（⇒ 不许漏放）
     explicit = _explicit_item_verdicts(text)
+    # 🔴 2026-11-30（真机 `snapshots/20261130_170659` 实证）：
+    #    「**显式不否决**」名单（`不否决 512890、159928、…`）是**点名裁决**
+    #    ⇒ 被点名的代码**优先**于**同级或更低**权威层级的否决推断
+    #    （否则「不否决」那一行本身不产出否决，但**别处**的「本轮不买（递延）」
+    #      仍会把它们写进否决名单 ⇒ 规则层被逼走顺延补位 ⇒ 负分 ETF 被硬塞进买单）。
+    # ⚠️ 层级可比：更高层级（最终交易决定 40）的**真否决**仍然生效。
+    non_reject_rank = _explicit_non_reject_codes(text, headings)
     # 🔴 2026-11-13（真 bug · G-TA1）：否决**出处章节**取**权威层级最高**的那一处
     #    （同层级保留先出现的那条 ⇒ 与既有语义一致）。
     #    ⇒ 一只标的在「研究经理（10）→ 辩论裁决（20）→ 风险裁决（20）→ 最终交易决定（40）」
@@ -3086,6 +3540,8 @@ def extract_rejections(text: str) -> list[dict]:
             if verdict is not None and not _explicit_verdict_rejects(verdict[0]):
                 rescued.add(code)          # 有点名裁决且不是否决 ⇒ 永久豁免
                 continue
+            if _non_reject_rescues(code, non_reject_rank, rank, unit):
+                continue                    # 显式「不否决」优先（层级不低于本条出处）
             seen.add(code)
             by_code[code] = {
                 "code": code,
@@ -3100,6 +3556,10 @@ def extract_rejections(text: str) -> list[dict]:
         if code in seen or code in rescued:
             continue
         if not _explicit_verdict_rejects(verdict):
+            continue
+        if _non_reject_rescues(
+                code, non_reject_rank,
+                _authority_rank(_section_at(headings, offset)), verdict):
             continue
         seen.add(code)
         out.append({

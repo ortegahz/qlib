@@ -573,10 +573,50 @@ def _next_rebalance(cal: list[pd.Timestamp], asof: pd.Timestamp, every_n: int) -
     if month > 12:
         year, month = year + 1, 1
     month_days = [d for d in future if (d.year, d.month) == (year, month)]
+    _lag = int(C.EXECUTION_LAG_DAYS)
     if not month_days:
-        raise ValueError(
-            f"交易日历里没有 {year}-{month:02d} 的交易日 ⇒ 无法推导下一个自然月的第一个交易日"
+        # 🔴 2026-12-01 跨年 fail-soft（标记：FAIL_SOFT_CALENDAR_COVERAGE）：
+        #    官方日历（qlib ∪ akshare）目前只覆盖到 **2026-12-31** ⇒「下一个自然月（2027-01）」
+        #    在日历里**没有交易日** ⇒ 下一调仓节点**推不出来**（2026-12-01 实测：12 月跨年必炸，
+        #    把整条流水线 + V2 真跑接缝探针一起打挂）。
+        #    ⇒ **不许编日期**（同 `§十四.163` 日历门禁 fail-closed 的原则）；
+        #      但**下一节点只是「下一周期」的排期前瞻**，**本轮信号日/执行日不受它影响**
+        #      （本轮执行日由每日链的**锁死日历**给出）⇒ **降级为「待定 ＋ 显式说明」**。
+        _cycle_date_f = future[every_n - 1] if every_n > 0 and len(future) >= every_n else None
+        _cycle_rule_f = (
+            f"每 {every_n} 个交易日一个信号日（= 部署节奏，config.DEPLOYED_REBALANCE_EVERY_N_DAYS；"
+            f"信号日基础步长 {C.REBALANCE_EVERY_N_DAYS} 交易日 × 倍数 "
+            f"{C.REBALANCE_STRIDE_MULTIPLIER}）"
         )
+        _note_f = (
+            f"⚠️ 交易日历未覆盖 {year}-{month:02d}（下一个自然月）⇒ **下一调仓节点待定**"
+            f"（日历最后一天是 {cal[-1].date().isoformat()}）⇒ **不许编日期**；"
+            f"**不影响本轮信号日/执行日**（下一节点只是下一周期的排期前瞻）"
+        )
+        return {
+            "asof": asof.date().isoformat(),
+            "rule": "下一个自然月的第一个交易日（qlib 历史日历 ∪ akshare 完整日历）",
+            "target_date": None,
+            "signal_date": None,
+            "execution_date": None,
+            "execution_lag_days": _lag,
+            "execution_rule": (
+                f"T 日收盘出信号、T+{_lag} 收盘执行（config.EXECUTION_LAG_DAYS={_lag}）；"
+                f"当前日历未覆盖下一自然月 ⇒ 待补日历后重算"
+            ),
+            "execution_note": _note_f,
+            "target_month": f"{year}-{month:02d}",
+            "trading_days_until": None,
+            "in_calendar_verified": False,
+            "calendar_path": None,  # 由调用方补
+            "calendar_last_date": cal[-1].date().isoformat(),
+            "cycle_signal_date": (
+                _cycle_date_f.date().isoformat() if _cycle_date_f is not None else None
+            ),
+            "cycle_rule": _cycle_rule_f,
+            "cycle_matches_target": False,
+            "calendar_coverage_limited": True,
+        }
     target = month_days[0]
     if target not in set(cal):  # 额外校验：目标日必须真的在日历里
         raise ValueError(f"推导出的调仓日 {target.date()} 不在交易日历中 ⇒ 内部一致性校验失败")
@@ -589,7 +629,6 @@ def _next_rebalance(cal: list[pd.Timestamp], asof: pd.Timestamp, every_n: int) -
     #   ⇒ 那等于拿 **11-03 的旧信号**、用 12-01 的价格成交 ⇒ 比回测口径早一天，
     #   **不在回测假设内**（§十四.7 持仓区间左开右闭也是按 exec 日算的）。
     #   ⇒ 这里显式把**执行日**算出来；日历覆盖不到时给 None + 说明，**不许编日期**。
-    _lag = int(C.EXECUTION_LAG_DAYS)
     _after = [d for d in cal if d > target]
     _exec_date = _after[_lag - 1] if _lag >= 1 and len(_after) >= _lag else None
     _exec_note = (
@@ -2540,8 +2579,10 @@ def _render_markdown(rep: dict) -> str:
     else:
         add("2. **当前持仓应「买 0 / 卖 0 / 持 0」**：账户快照不可得或为空仓 ⇒ 无持仓诊断。")
     add(
-        f"3. **下一个调仓节点（信号日）**：{nxt['target_date']}"
-        f"（{nxt['rule']}），距信号日还有 **{nxt['trading_days_until']} 个交易日**。"
+        f"3. **下一个调仓节点（信号日）**："
+        f"{nxt.get('target_date') or '**待定**（交易日历未覆盖下一自然月 ⇒ 不许编日期，见下方执行日说明）'}"
+        f"（{nxt['rule']}），距信号日还有 "
+        f"**{nxt['trading_days_until'] if nxt.get('trading_days_until') is not None else '—'} 个交易日**。"
         + (
             f"🔴 **执行日 = {nxt['execution_date']}**（T 日收盘出信号 / T+1 收盘执行，"
             f"`execution_lag_days={nxt.get('execution_lag_days')}`）"
@@ -2891,15 +2932,21 @@ def _render_markdown(rep: dict) -> str:
     add("")
     rows = [
         ["推导规则", nxt["rule"]],
-        ["目标日", nxt["target_date"]],
-        ["**信号日**", f"{nxt.get('signal_date') or nxt['target_date']}（目标日即信号日）"],
+        ["目标日", nxt.get("target_date") or "**待定**（交易日历未覆盖下一自然月 ⇒ 不许编日期）"],
+        ["**信号日**", f"{nxt.get('signal_date') or nxt.get('target_date') or '**待定**'}（目标日即信号日）"],
         ["**执行日（T+1 收盘）**",
          (f"**{nxt['execution_date']}**" if nxt.get("execution_date")
           else "⚠️ 算不出来（日历未覆盖）")],
         ["信号→执行口径", nxt.get("execution_rule") or "-"],
         ["目标月", nxt["target_month"]],
-        ["距**信号日**交易日数（自信号日 asof 起算）", f"{nxt['trading_days_until']} 个"],
-        ["日历校验", "✅ 该日在交易日历中" if nxt["in_calendar_verified"] else "❌"],
+        ["距**信号日**交易日数（自信号日 asof 起算）",
+         (f"{nxt['trading_days_until']} 个"
+          if nxt.get("trading_days_until") is not None
+          else "**不可得**（交易日历未覆盖下一自然月 ⇒ 不许编日期）")],
+        ["日历校验",
+         ("✅ 该日在交易日历中" if nxt.get("in_calendar_verified")
+          else (f"⚠️ 日历覆盖不足（覆盖至 {nxt.get('calendar_last_date') or '未知'}）"
+                if nxt.get("calendar_coverage_limited") else "❌"))],
         ["日历文件", nxt.get("calendar_path") or "-"],
         [f"按部署节奏（每 {params['rebalance_every_n_days']} 交易日）的下一信号日",
          nxt.get("cycle_signal_date") or "日历长度不足"],
@@ -3890,8 +3937,11 @@ def main() -> int:
           f"退化检查{'通过' if score_stats['degenerate_check']['passed'] else '未通过'}")
     print(f"候选池 {filter_stats['n_candidate_pool']} 只 ⇒ 入选 {filter_stats['n_selected']} 只 "
           f"{chain['selected_codes']}")
-    print(f"下一个调仓节点 {next_rebalance['target_date']}（还有 "
-          f"{next_rebalance['trading_days_until']} 个交易日）")
+    if next_rebalance.get("target_date"):
+        print(f"下一个调仓节点 {next_rebalance['target_date']}（还有 "
+              f"{next_rebalance['trading_days_until']} 个交易日）")
+    else:
+        print(f"下一个调仓节点 **待定**（{next_rebalance.get('execution_note') or '日历未覆盖'}）")
     print(f"风险披露 {len(risk_disclosure)} 条")
     print("=" * 78)
     print(f"已写出 {json_path}")

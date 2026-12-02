@@ -51,9 +51,177 @@ sys.path.insert(0, str(DAILY_DIR))
 sys.path.insert(0, str(DAILY_DIR.parent))   # 研究链根（`import config`）
 import daily_config as DC  # noqa: E402
 import v2_frozen_params as V2FP  # noqa: E402
+#: 🔴 2026-12-01（用户拍板 §二.2）：**中性兜底权益上限**（48%）的**单一事实源**
+#:    = ``final_rebalance_plan._NEUTRAL_STANCE_EQUITY_CAP``（生产常量）。
+#:    （与探针起子进程的那份 ``final_rebalance_plan.py`` 同源 ⇒ 同一条链上的同一份口径。）
+#:    ⚠️ 生产分析层有重依赖（pandas …）⇒ 探针本体**保持轻量**（只用标准库）
+#:       ⇒ import 失败**不许**让探针崩 ⇒ 降级成「用契约钉死值 + 标注来源」。
+#: 🔴 2026-12-01（fail-closed 修复）：**降级 ≠ 放行**。
+#:    旧口径：import 失败 ⇒ ``FRP = None`` ⇒ ``--self-check-stance`` 打印「不适用」
+#:    并 **rc 0** 返回 ⇒ ``cap_drift`` 恒为 ``False``
+#:    ⇒ **唯一能抓住生产常量被改坏的交叉核对被静默跳过** ⇒ 探针在缺依赖环境里给**假绿**。
+#:    ⇒ 现在：import 失败**必须报红**（rc ≠ 0 / 该项判 FAIL）＋ 说清**缺哪个依赖**
+#:      ⇒ 失败原因**原样留痕**（类型 + 消息），不许只留一句「不适用」。
+_FRP_IMPORT_ERROR: str | None = None
+try:  # pragma: no cover - 本机缺重依赖时走降级分支
+    import final_rebalance_plan as FRP  # noqa: E402
+except Exception as exc:  # pragma: no cover
+    FRP = None
+    _FRP_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
+
+#: 🔴 2026-12-01（用户拍板 §二.2）：**中性/持有（Hold）兜底权益上限 = 48%**（契约**钉死值**）。
+#:    单一事实源 = ``final_rebalance_plan._NEUTRAL_STANCE_EQUITY_CAP``（生产常量）。
+#:    🔴 探针的**期望值算法**用它、**不跟生产常量一起漂**：
+#:       期望值一旦跟着生产常量走 ⇒ 生产常量被改坏时探针会**跟着漂** ⇒ 探针就抓不住那次漂移
+#:       （与「不许直接调生产函数算期望值」同一条理由：探针必须是**独立**的判据）。
+#:    ⇒ 生产常量漂了 ⇒ 本项**必须报红**（交叉核对见 ``_production_neutral_cap``）
+#:       ⇒ 这正是变异反证 M1（把常量改成 0.60）要抓的东西。
+_NEUTRAL_STANCE_CAP_CONTRACT = 0.48
 
 RESEARCH_ROOT = DAILY_DIR.parent
 QL_PY = str(DC.QL_PY)
+
+
+# =============================================================================
+# 🔴 2026-12-01（用户拍板 §二.2）：**生产契约的独立镜像**
+#    （`final_rebalance_plan.py::_apply_macro_derisk_band` 的逐条实现）
+# =============================================================================
+#: 🔴 契约原文（`manu/etf_rotation/final_rebalance_plan.py::_apply_macro_derisk_band`）：
+#:
+#:    ① **没有** TA 压降建议 ⇒ 生效上限**完全不变**（= base_cap，默认 0.80）
+#:       ⇒ 产物**逐字节不变**（既有金标不动）。
+#:    ② **有** TA 压降建议 ⇒ 生效上限 = min(base_cap, ta_pct, MACRO_DERISK_EQUITY_CAP_MAX)：
+#:       - TA=36% ⇒ **0.35**（压进带内上沿）；TA=50% ⇒ **0.35**；
+#:       - TA=20% ⇒ **0.20**（TA 比带**更严** ⇒ **保留 TA 的值**，绝不抬高回 0.25）；
+#:       - TA=0%  ⇒ **0.00**。
+#:    ③ 🔴 **TA 建议 ≥ 规则层硬上限**（`_resolve_ta_equity_cap` 判 at_or_above_base_cap
+#:       ⇒ 该建议**已被规则层忽略**）⇒ 本轮**没有**压降 ⇒ 带**不参与**
+#:       ⇒ 生效上限 = base_cap（行为与今天一致）。
+#:    ⓪ 🔴 2026-12-01（用户拍板 §二.2）：**中性/持有（Hold）立场**（``ta_stance="neutral"``）
+#:       ⇒ **不参与**本带（带的语义 = 「**看空/避险时**把上限压进 25%~35%」⇒ Hold 不是避险）
+#:       ⇒ 生效上限 = min(base_cap, ta_pct, 48%)；``ta_pct`` 为 None ⇒ min(base_cap, 48%)
+#:       ⇒ reason = ``neutral_stance_kept``（其余取值与语义**逐字不变**）。
+#:
+#: 🔴 本节**必须**与生产**逐条对齐**（`manu/memory/rules.md §十四.161` 铁律六）：
+#:    生产按契约执行而探针红 ⇒ 是**探针口径窄于契约**（真缺陷）⇒ 修完必须**更严**
+#:    （等值断言）＋ 配**变异反证**（故意改坏生产 ⇒ 探针必须红 ⇒ 逐字节还原）。
+#: 🔴 **不许**直接调生产函数来算期望值（那样生产契约一漂移探针就跟着漂 ⇒ 抓不住）⇒
+#:    这里把**分支判定逻辑显式写出来**（下面对拍脚本逐组核对它与生产一致）。
+
+
+def _production_neutral_cap() -> tuple[float | None, str]:
+    """生产常量（**单一事实源**）的现值；返回 ``(值, 来源说明)``。
+
+    🔴 拿不到（生产模块 import 失败 / 常量被删）⇒ 返回 ``(None, 原因)``
+       ⇒ 调用方**不许**把这当成「没漂移」（必须 fail-closed ⇒ 判 FAIL）。
+    """
+    if FRP is None:
+        return None, (f"生产模块 import 失败（{_FRP_IMPORT_ERROR or '未知原因'}）"
+                      "⇒ **无法交叉核对**（不许当作「没漂移」）")
+    try:
+        return (float(FRP._NEUTRAL_STANCE_EQUITY_CAP),
+                "final_rebalance_plan._NEUTRAL_STANCE_EQUITY_CAP")
+    except Exception as exc:  # pragma: no cover - 生产常量被删/改名
+        return None, f"生产常量读取失败（{type(exc).__name__}: {exc}）"
+
+
+def _production_cap_check() -> tuple[bool, str]:
+    """**交叉核对**：生产常量 必须 == 探针**独立写死**的 0.48；返回 ``(是否通过, 说明)``。
+
+    🔴 **fail-closed**：拿不到生产常量（import 失败 / 常量被删）⇒ **判不通过**
+       ⇒ **不许**「拿不到就当作没漂移」（旧口径正是这么写的：``prod_neutral is not None and ...``
+       ⇒ 缺依赖环境下恒为 ``False`` ⇒ 探针给**假绿**）。
+    🔴 判据里的 0.48 = 探针**独立写死**的 ``_NEUTRAL_STANCE_CAP_CONTRACT``
+       ⇒ 生产常量一改就报红（探针**不许**跟着生产常量一起漂）。
+    """
+    value, src = _production_neutral_cap()
+    if value is None:
+        return False, f"🔴 **生产常量读取失败**：{src} ⇒ 本项判 FAIL（不许静默放行）"
+    if abs(float(value) - _NEUTRAL_STANCE_CAP_CONTRACT) > 1e-12:
+        return False, (f"🔴 **生产常量漂移**：{src} = {value} ≠ 契约钉死值 "
+                       f"{_NEUTRAL_STANCE_CAP_CONTRACT}（用户 2026-12-01 拍板 48%）")
+    return True, (f"✅ 生产常量 = {value}（与契约钉死值 {_NEUTRAL_STANCE_CAP_CONTRACT} 一致）")
+
+
+def _resolve_ta_stance(rec: dict) -> tuple[str, str]:
+    """从产物里解析 TA 的**宏观立场**；返回 ``(立场, 来源说明)``。
+
+    🔴 产物字段 = ``ta_screening.equity_cap_ta_recommendation.stance``
+       （生产 2026-12-01 起写；取值 ∈ ``bullish``/``neutral``/``bearish``/``unknown``）。
+    🔴 **旧产物兼容**：没有 ``stance`` 键的老快照（11-26 那轮 = 看空兜底 0.35）
+       ⇒ **回退**从 ``reason`` 推导：
+         * ``reason == "neutral_stance_cap"`` ⇒ ``neutral``
+           （中性兜底 ⇒ 带不参与 ⇒ 生效上限 48%，**不许**被压回 0.35）；
+         * ``reason == "bearish_fallback_cap"`` ⇒ ``bearish``；
+         * 其它 ⇒ ``unknown``。
+       ⇒ 11-26 老快照（看空兜底 0.35）照旧判绿：期望 min(base, 0.35, band_max) = 0.35。
+    """
+    raw = rec.get("stance")
+    if raw is not None and str(raw).strip():
+        stance = str(raw).strip().lower()
+        if stance in ("bullish", "neutral", "bearish", "unknown"):
+            return stance, "产物 `equity_cap_ta_recommendation.stance`"
+        return "unknown", f"产物 stance={raw!r}（非法取值 ⇒ 回落 unknown）"
+    reason = str(rec.get("reason") or "")
+    if reason == "neutral_stance_cap":
+        return "neutral", "**缺 stance 字段** ⇒ 由 reason=neutral_stance_cap 推导"
+    if reason == "bearish_fallback_cap":
+        return "bearish", "**缺 stance 字段** ⇒ 由 reason=bearish_fallback_cap 推导"
+    return "unknown", "**缺 stance 字段** ⇒ 由 reason 推导（无匹配 ⇒ unknown）"
+
+
+def _expected_macro_derisk_cap(*, stance: str, ta_pct, base_cap,
+                               band_enabled: bool, band_max: float,
+                               neutral_cap: float = _NEUTRAL_STANCE_CAP_CONTRACT
+                               ) -> tuple[float | None, str]:
+    """**期望生效权益上限**（生产契约 ⓪①②③ 的独立镜像）；返回 ``(期望值, 说明)``。
+
+    🔴 **分支判定逻辑显式写在这里**（不许直接调生产函数算期望值）
+       ⇒ 契约原文见本节上方的注释块（⓪①②③ 逐条）。
+    🔴 `neutral_cap` = **中性兜底上限**（48%）：缺省取**契约钉死值**
+       （单一事实源 = 生产常量 ``final_rebalance_plan._NEUTRAL_STANCE_EQUITY_CAP``；
+       探针**钉死**它 ⇒ 生产常量漂移时本项**必须红**，不许跟着漂）。
+    ⚠️ **覆盖区间**：本式子**逐条覆盖**生产契约 ⓪①②③
+       （含 ``ta_pct >= base_cap`` ⇒ 契约③ ⇒ 生效上限 = base_cap）。
+       ✅ 守卫 `manu/etf_rotation/v2/tests/test_v2_seam_e2e_probe.py` 里那份**同源公式**
+       已于 2026-12-01 同步补上契约③ ⇒ **两边同形**（2026-12-01 实测对拍：
+       stance{bullish,neutral,bearish,unknown} × ta_pct{None,0.20,0.35,0.48,0.60,0.79,0.80,0.85,0.90}
+       × base_cap=0.80 ⇒ **36 组全部一致**，探针公式 / 守卫公式 / 生产函数三者同值）。
+    """
+    base = None if base_cap is None else float(base_cap)
+    band_top = float(band_max) if band_enabled else 1.0
+    stance = str(stance or "unknown")
+    if stance == "neutral":
+        # ⓪ 中性/持有（Hold）⇒ **不参与**「宏观避险带」（Hold 不是避险）
+        #    ⇒ 生效上限 = min(base_cap, ta_pct, 中性兜底上限)；ta_pct 为 None ⇒ min(base_cap, 48%)
+        cap = float(neutral_cap)
+        if ta_pct is not None:
+            cap = min(cap, float(ta_pct))
+        want = None if base is None else min(base, cap)
+        desc = (f"TA 立场=neutral ⇒ **不参与本带**（Hold 不是避险）"
+                f" ⇒ 生效上限 == min(base {base_cap}, TA {ta_pct}, 中性兜底 {neutral_cap})"
+                f" = {want}")
+        return want, desc
+    if ta_pct is None:
+        # ① 没有 TA 压降建议 ⇒ 生效上限**完全不变** = base_cap（带不参与）
+        want = base
+        desc = (f"TA 立场={stance}｜无 TA 压降建议 ⇒ 生效上限必须 == base_cap {base_cap}"
+                f"（契约①·带不参与）")
+        return want, desc
+    if base is not None and float(ta_pct) >= base - 1e-12:
+        # ⓬ TA 建议 ≥ 规则层硬上限 ⇒ 规则层**已忽略**（at_or_above_base_cap）
+        #    ⇒ 本轮**没有**压降 ⇒ 带**不参与** ⇒ 生效上限 = base_cap。
+        #    ⚠️ 判据**必须用生产同款容差** `>= base_cap - 1e-12`
+        #       （生产 `final_rebalance_plan.py::_apply_macro_derisk_band`）
+        #       ⇒ 不许写严格版 `>= base_cap`（边界值两边会判成不同分支）。
+        want = base
+        desc = (f"TA 立场={stance}｜TA 建议 {ta_pct} ≥ 规则层硬上限 {base_cap} ⇒ 规则层已忽略"
+                f"（at_or_above_base_cap）⇒ 带不参与 ⇒ 生效上限 == base_cap {base_cap}（契约⓬）")
+        return want, desc
+    # ② 有 TA 压降建议 ⇒ 生效上限 = min(base_cap, ta_pct, band_max)（带启用时）
+    want = None if base is None else min(base, float(ta_pct), band_top)
+    desc = f"TA 立场={stance}｜生效上限 == min(base {base_cap}, TA {ta_pct}, band_max {band_top}) = {want}"
+    return want, desc
 
 
 def _snapshot_complete(snap: Path, *, require_decision: bool = False) -> bool:
@@ -276,6 +444,84 @@ def _dig(report: dict, key: str, default=None):
     return default
 
 
+def _macro_derisk_band_verdict(*, stance: str, ta_pct, base_cap, eff_cap,
+                               band_enabled: bool, band_max: float) -> tuple[bool, str]:
+    """判定「TA 宏观降仓带」这一项；返回 ``(是否通过, 期望说明)``。
+
+    🔴 **等值断言**（不是 `<=`）：|生效 − 期望| ≤ 1e-9 ⇒ 既不许超、也不许低
+       ⇒ 比 2026-11-18 的旧实现（无条件要求 ≤ band_max）**更严**。
+    🔴 期望值来自 `_expected_macro_derisk_cap`（生产契约 ⓪①②③ 的独立镜像）
+       ⇒ **不许**在这里调生产函数算期望值。
+    🔴 另加一道**单一事实源交叉核对**：生产常量（`_NEUTRAL_STANCE_EQUITY_CAP`）
+       必须仍等于**契约钉死值** 48% ⇒ 生产常量一漂 ⇒ 本项**必须报红**。
+    """
+    want, desc = _expected_macro_derisk_cap(
+        stance=stance, ta_pct=ta_pct, base_cap=base_cap,
+        band_enabled=band_enabled, band_max=band_max,
+    )
+    #: 🔴 2026-12-01（fail-closed 修复）：交叉核对**拿不到生产常量 ⇒ 判不通过**
+    #:    （旧口径：``prod_neutral is not None and ...`` ⇒ 缺依赖时恒为「没漂移」⇒ 假绿）。
+    cap_ok, cap_desc = _production_cap_check()
+    desc = f"{desc}｜{cap_desc}"
+    ok = (eff_cap is not None and want is not None
+          and abs(float(eff_cap) - float(want)) <= 1e-9
+          and cap_ok)
+    return bool(ok), desc
+
+
+#: 🔴 自检用的**对拍网格**：立场 × TA 压降建议（覆盖「没有数字 / 带内 / 带外 / ≥ 硬上限」）
+_SELF_CHECK_STANCES = ("bullish", "neutral", "bearish", "unknown")
+_SELF_CHECK_TA_PCTS = (None, 0.20, 0.35, 0.48, 0.60, 0.90)
+
+
+def _self_check_stance() -> int:
+    """🔴 **自检**：本探针的期望值算法 vs 生产 ``_apply_macro_derisk_band`` 的真实输出。
+
+    🔴 用来证明「探针里的期望值公式」与**生产契约**逐条一致（不许分叉）
+       ⇒ 生产改了契约 ⇒ 本自检必须**报红**（探针才不会假绿）。
+    🔴 探针**不许**直接调生产函数算期望值（那样生产一漂探针就跟着漂）⇒ 这里**对拍**
+       （期望值来自本文件的纯函数，生产值来自生产函数）。
+    """
+    if FRP is None:
+        # 🔴 2026-12-01（fail-closed 修复）：**不许**在这里 rc 0 返回。
+        #    旧口径打印「本自检**不适用**」并 rc 0 ⇒ 缺依赖环境下探针给**假绿**
+        #    ⇒ 唯一能抓住生产常量被改坏的交叉核对被静默跳过。
+        print(f"🔴 生产模块 `final_rebalance_plan` 不可用（{_FRP_IMPORT_ERROR or '未知原因'}）"
+              " ⇒ **本自检判 FAIL**（缺依赖 ⇒ 不许静默 rc 0）")
+        return 1
+    band_top = (float(FRP.C.MACRO_DERISK_EQUITY_CAP_MAX)
+                if bool(FRP.C.MACRO_DERISK_BAND_ENABLED) else 1.0)
+    base_cap = float(FRP._EQUITY_CAP)
+    print("=" * 92)
+    print(f"🔴 期望值算法 vs 生产 `_apply_macro_derisk_band`｜base_cap={base_cap}"
+          f"｜band_max={band_top}｜中性兜底={_NEUTRAL_STANCE_CAP_CONTRACT}"
+          f"（生产常量={_production_neutral_cap()[0]}）")
+    print("=" * 92)
+    n_same = n_diff = 0
+    diffs: list[str] = []
+    for stance in _SELF_CHECK_STANCES:
+        for ta_pct in _SELF_CHECK_TA_PCTS:
+            want, _desc = _expected_macro_derisk_cap(
+                stance=stance, ta_pct=ta_pct, base_cap=base_cap,
+                band_enabled=bool(FRP.C.MACRO_DERISK_BAND_ENABLED), band_max=band_top,
+            )
+            got, info = FRP._apply_macro_derisk_band(
+                ta_pct, base_cap, ta_stance=stance)
+            same = want is not None and abs(float(got) - float(want)) <= 1e-9
+            n_same += 1 if same else 0
+            n_diff += 0 if same else 1
+            if not same:
+                diffs.append(f"stance={stance} ta_pct={ta_pct} 期望={want} 生产={got}")
+            print(f"   [{'PASS' if same else 'FAIL'}] stance={stance:8s} ta_pct={str(ta_pct):5s}"
+                  f" 期望={want} 生产={got}（reason={info.get('reason')}）")
+    print(f"   ⇒ 对拍：{n_same + n_diff} 组｜一致 {n_same}｜不一致 {n_diff}")
+    for d in diffs:
+        print(f"      🔴 不一致：{d}")
+    print("   ⇒ 判定：" + ("✅ 期望值算法与生产契约逐条一致" if not n_diff
+                           else "🔴 不一致 ⇒ 探针口径与生产契约分叉了（必须先归因）"))
+    return 0 if not n_diff else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="V2 冻结件接缝的端到端联调探针")
     ap.add_argument("--snapshot-dir", default="", help="快照目录（缺省 = 取最新快照）")
@@ -287,7 +533,14 @@ def main() -> int:
         "--require-decision", action="store_true",
         help="挑快照时**要求**带 tradingagents_decision.md（⇒ 阶段 5 才跑得起来）",
     )
+    ap.add_argument(
+        "--self-check-stance", action="store_true",
+        help="只跑**期望值算法 vs 生产契约**的对拍自检（不起子进程、不碰快照）",
+    )
     args = ap.parse_args()
+
+    if args.self_check_stance:
+        return _self_check_stance()
 
     results_root = Path(DC.ETF_ROTATION_RESULTS_ROOT)
     snapshot = (
@@ -495,6 +748,15 @@ def main() -> int:
     ]
     print("\n【B 档生效参数 vs 冻结件期望值】")
     conformance: list[dict] = []
+    #: 🔴 2026-12-01（fail-closed 修复）：**生产常量交叉核对必须始终在场**
+    #:    （不许只在阶段 5 跑得起来时才判 ⇒ 阶段 5 跳过时它就是唯一的哨兵）
+    #:    ⇒ 拿不到生产常量（缺依赖 / 常量被删）⇒ 本项判 FAIL ⇒ 探针**整体报红**。
+    _cap_ok, _cap_desc = _production_cap_check()
+    conformance.append({"item": "production_cap_check",
+                        "got": _production_neutral_cap()[0],
+                        "want": _NEUTRAL_STANCE_CAP_CONTRACT,
+                        "ok": bool(_cap_ok)})
+    print(f"   [{'PASS' if _cap_ok else 'FAIL'}] 生产中性兜底常量交叉核对: {_cap_desc}")
     for name, got, want in checks:
         ok = got == want
         conformance.append({"item": name, "got": got, "want": want, "ok": bool(ok)})
@@ -565,7 +827,17 @@ def main() -> int:
     import config as C
     ta = b["stage5_ta"]
     base_cap = ta.get("equity_cap")
-    ta_pct = ((ta.get("equity_cap_ta_recommendation") or {}).get("pct"))
+    ta_rec = ta.get("equity_cap_ta_recommendation") or {}
+    ta_pct = ta_rec.get("pct")
+    #: 🔴 2026-12-01（用户拍板 §二.2）：**立场**（`bearish`/`bullish`/`neutral`/`unknown`）
+    #:    —— 生产写在 `ta_screening.equity_cap_ta_recommendation.stance`
+    #:    （`manu/final_rebalance_plan.py:3563`）⇒ 探针**照着现有读法接**同一个结构体
+    #:    （不另造取数路径）。
+    #: 🔴 **旧产物兼容**（11-26 那轮的老快照**没有** `stance` 键）
+    #:    ⇒ **回退**从 `reason` 推导（`neutral_stance_cap` ⇒ neutral；
+    #:       `bearish_fallback_cap` ⇒ bearish；否则 unknown）
+    #:    ⇒ 11-26 老快照（看空兜底 0.35）照旧判绿：期望 min(base, 0.35, band_max) = 0.35。
+    ta_stance, ta_stance_src = _resolve_ta_stance(ta_rec)
     eff_cap = ta.get("equity_cap_effective")
     band_max = float(getattr(C, "MACRO_DERISK_EQUITY_CAP_MAX", 1.0))
     # 🔴 2026-11-18 续六：快照**无决策件** ⇒ 阶段 5 整段跑不了 ⇒ 本项**不适用**。
@@ -596,12 +868,38 @@ def main() -> int:
                             "want": "快照无决策件 ⇒ 本项不适用", "ok": True})
         print("   [SKIP] TA 宏观降仓带: 快照无 tradingagents_decision.md ⇒ 本项不适用")
     else:
-        band_ok = eff_cap is not None and float(eff_cap) <= band_max
-        band_ok = band_ok and (ta_pct is None or float(eff_cap) <= float(ta_pct))
-        band_ok = band_ok and (base_cap is None or float(eff_cap) <= float(base_cap))
-        conformance.append({"item": "macro_derisk_band", "got": eff_cap, "want": f"<= min(base {base_cap}, TA {ta_pct}, band_max {band_max})", "ok": bool(band_ok)})
+        # 🔴 2026-11-30（服务器实盘批次归因）：本项断言必须与**生产契约**逐条对齐
+        #    （`final_rebalance_plan.py::_apply_macro_derisk_band`）。
+        # 🔴 2026-12-01（用户拍板 §二.2）：生产契约**多了一条中性分支** ⇒ 本式子同步扩成**四条**：
+        #      ⓪ **TA 中性/持有（`stance="neutral"`）** ⇒ **不参与**「宏观避险带」
+        #         （带的语义 = 看空/避险时把上限压进 25%~35% ⇒ Hold 不是避险）
+        #         ⇒ 生效上限 ＝ min(base_cap, ta_pct, 中性兜底上限 48%)；
+        #      ① **没有** TA 压降建议 ⇒ 生效上限**完全不变** ＝ base_cap（带不参与）；
+        #      ⓬ **TA 建议 ≥ 规则层硬上限** ⇒ 规则层**已忽略**（at_or_above_base_cap）
+        #         ⇒ 本轮没有压降 ⇒ 带不参与 ⇒ 生效上限 ＝ base_cap；
+        #      ② **有** TA 压降建议 ⇒ 生效上限 ＝ min(base_cap, ta_pct, band_max)（带启用时）。
+        #    ⚠️ **判据顺序必须与生产逐条同序**（生产：⓪ 判立场 → ① 判有无数字
+        #       → ⓬ 判 ≥ 硬上限 → 带开关 → 落带内 min）：
+        #       ⇒ **中性分支（⓪）必须排在最前**（生产先判立场）
+        #       ⇒ 中性时即使 `ta_pct >= base_cap`，仍走 ⓪ 的 min(base, ta_pct, 48%)，
+        #         **不许**被 ⓬ 抢走。
+        #    ⚠️ ⓬ 的判据**必须用生产同款容差** `ta_pct >= base_cap - 1e-12`
+        #       （不许写严格版 `>= base_cap` ⇒ `base_cap - 1e-13` 这类边界值两边会判成不同分支）。
+        #    🔴 旧实现**无条件**要求「生效上限 ≤ band_max」⇒ TA 非看空（Hold）+ 无数字上限的
+        #    **正常批次**（生效上限回落 base 0.80）会被**误判红**（2026-11-30 实盘批次实测）。
+        #    ⇒ 这里改为**直接断言期望值本身**（等值断言，比旧的 `<=` 更严：既不许超，也不许低）。
+        # 🔴 2026-12-01（用户拍板 §二.2）：期望值按生产契约 **⓪①②③** 逐条算
+        #    （判据逻辑写在模块级**纯函数** `_expected_macro_derisk_cap` 里
+        #    ⇒ **不许**直接调生产函数算期望值 ⇒ 生产契约漂移时探针抓得住）。
+        _band_on = bool(getattr(C, "MACRO_DERISK_BAND_ENABLED", True))
+        band_ok, _want_desc = _macro_derisk_band_verdict(
+            stance=ta_stance, ta_pct=ta_pct, base_cap=base_cap, eff_cap=eff_cap,
+            band_enabled=_band_on, band_max=band_max,
+        )
+        conformance.append({"item": "macro_derisk_band", "got": eff_cap, "want": _want_desc, "ok": bool(band_ok)})
         mark = "PASS" if band_ok else "FAIL"
-        print(f"   [{mark}] TA 宏观降仓带: base={base_cap} → TA {ta_pct} → **生效 {eff_cap}**｜权益上限带硬顶 {band_max}（⇒ 降仓带**与接缝同时生效**）")
+        print(f"   [{mark}] TA 宏观降仓带: base={base_cap} → TA {ta_pct}"
+              f"｜TA 立场={ta_stance}（{ta_stance_src}）→ **生效 {eff_cap}**｜期望 {_want_desc}")
     all_ok = all(c["ok"] for c in conformance)
     print("\n【口径边界（必须如实披露，不许夸大）】")
     print("   ① 阶段 5 的**最终名单 = 规则层候选池 × TradingAgents 决策件**；")

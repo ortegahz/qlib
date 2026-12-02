@@ -14,7 +14,15 @@
 【🔴 两种运行态（唯一的状态维度）】
 * **观察态**（缺省）：执行卡**挂单禁用**、**不发信** ⇒ 报告顶部有警示块，
   执行卡段落渲染成「观察清单（不可下单）」⇒ 全文**不出现**任何下单指令；
-* **实盘态**（``--live-trade``）：渲染真实挂单清单。
+* **实盘态**（``--live-trade``）：发信口径不变（**可发信**）；
+  但**能不能下单**另由执行卡的 ``order_enabled`` 决定（见下）。
+
+【🔴 「可下单」与「可发信」分离（2026-12-01 日历门禁 fail-closed）】
+* **可发信**：**只**由 ``live_trade`` 决定（实盘态 ⇒ 可发信）⇒ **不受**下单权限影响；
+* **可下单**：**实盘态 且** 执行卡 ``order_enabled`` 为真 ⇒ 两条件缺一 ⇒ **不可下单**
+  （卡上**缺** ``order_enabled`` 键 ⇒ 按**不可下单**处理 ⇒ **fail-closed**，不许默认放行）；
+* 不可下单 ⇒ 执行卡段落渲染成「观察清单（不可下单）」⇒ **不许**长成「挂单清单」
+  （2026-11-06 事故留下的规则：观察态不许长成挂单清单）。
 
 「模式」分诊**已彻底下线** ⇒ 只剩**一条**渲染路径（``_render_pipeline``）；
 运行态**只**由 ``live_trade`` 表达（观察态 / 实盘态）。
@@ -244,6 +252,20 @@ def _observation_banner(result: Mapping) -> list[str]:
     ]
 
 
+def _order_disabled_banner() -> list[str]:
+    """实盘态但**下单权限未放行**时的顶部警示块（🔴 2026-12-01 日历门禁 fail-closed）。
+
+    🔴 **发信口径不变**：实盘态（``live_trade=True``）⇒ 照发日报邮件
+    ⇒ 警示块**不许**写「未发信」（那会把「可发信」与「可下单」混成一件事）。
+    """
+    return [
+        "> **[实盘态 · 挂单禁用]**",
+        "> 本轮已开 `--live-trade`（发信口径不变 ⇒ **可发信**），但执行卡的"
+        "**下单权限未放行** ⇒ 执行卡**不可下单**、本表只作观察。",
+        "",
+    ]
+
+
 def _ranking_basis(result: Mapping) -> str:
     """排序依据口径（**照抄 result 里的真实值**；没有 ⇒「—」，**不写死常量**）。"""
     raw = None
@@ -316,11 +338,38 @@ def _resolve_model_version(result: Mapping) -> str:
         return PLACEHOLDER
 
 
+def _order_enabled(card: object) -> bool:
+    """🔴 2026-12-01（用户拍板 §三 · 铁律）：执行卡**是否许可下单**。
+
+    「可下单」＝ 执行卡 ``order_enabled`` 为真 ⇒ **缺键 ⇒ 不可下单**（fail-closed，
+    不许默认放行）。
+
+    🔴 本函数**只读卡上字段**，**不做任何日历判定**（判据一律来自执行卡）。
+    """
+    return _get(card, "order_enabled") is True
+
+
+def _may_place_orders(card: object, live_trade: bool) -> bool:
+    """渲染判据：**实盘态 且** 执行卡许可下单（两条件缺一 ⇒ 不可下单）。"""
+    return bool(live_trade) and _order_enabled(card)
+
+
 def _provenance_rows(result: Mapping, live_trade: bool) -> list[list[str]]:
     """快照 / 运行态 / ``live_trade`` 的**显式披露**行（缺 ⇒「—」，**不编造**）。"""
     has_raw_live = isinstance(result, Mapping) and "live_trade" in result
     raw_live = _get(result, "live_trade")
-    state_text = "实盘态（可下单 · 可发信）" if live_trade else "观察态（挂单禁用 · 不发信）"
+    # 🔴 2026-12-01：「可下单」与「可发信」**分离** ——
+    #    * 「可发信」**只**由 `live_trade` 决定（实盘态 ⇒ 可发信，不受门禁影响）；
+    #    * 「可下单」＝ 实盘态 **且** 执行卡 `order_enabled` 为真
+    #      （缺键 ⇒ 不可下单 ⇒ fail-closed）。
+    if live_trade:
+        state_text = (
+            "实盘态（可下单 · 可发信）"
+            if _may_place_orders(_get(result, "card"), live_trade)
+            else "实盘态（挂单禁用 · 可发信）"
+        )
+    else:
+        state_text = "观察态（挂单禁用 · 不发信）"
     # 🔴 2026-11-09（P1-5）：`--full` 覆盖掉的 skip 开关**必须**在报告里披露
     #    （原先只进 manifest ⇒ 交付面看不到 ⇒ 等于静默降级）。
     _skipped = _get(result, "skipped_switches") or []
@@ -351,7 +400,9 @@ def _render_pipeline(result: Mapping, account: object,
 
     🔴 **观察态 / 实盘态共用同一条渲染路径**（「模式」分诊已下线）：
     * 观察态（``live_trade=False``）：顶部警示块 ＋ 执行卡段落走「观察清单」分支；
-    * 实盘态（``live_trade=True``）：渲染真实挂单清单。
+    * 实盘态（``live_trade=True``）：**能不能下单**另看执行卡 ``order_enabled``
+      ⇒ 许可下单才渲染真实挂单清单；未放行（``order_enabled=False`` / **缺键**）
+      ⇒ 照样走「观察清单」分支（**fail-closed**）。
     """
     lines: list[str] = []
     card = _get(result, "card")
@@ -361,11 +412,21 @@ def _render_pipeline(result: Mapping, account: object,
     buckets = _split_orders(orders)
     execution_date = _pick("execution_date", card, result)
     acc_sources = [_get(card, "account"), _get(result, "account"), account]
+    # 🔴 2026-12-01（用户拍板 §三 · 铁律）：**渲染判据 = 实盘态 且 执行卡许可下单**
+    #    （`order_enabled` 缺键 ⇒ 不可下单 ⇒ fail-closed，不许默认放行）。
+    may_order = _may_place_orders(card, live_trade)
 
     if not live_trade:
         lines.extend(_observation_banner(result))
-    if live_trade:
+    elif not may_order:
+        lines.extend(_order_disabled_banner())
+    if may_order:
         lines.append(f"# ETF 月度调仓决策卡 · {asof} 信号日（统一流水线 · 六阶段全流程）")
+    elif live_trade:
+        lines.append(
+            f"# [实盘态 · 挂单禁用] ETF 月度调仓决策卡 · {asof} 信号日"
+            "（统一流水线 · 下单权限未放行）"
+        )
     else:
         lines.append(
             f"# [观察态 · 挂单禁用] ETF 月度调仓决策卡 · {asof} 信号日"
@@ -411,6 +472,7 @@ def _render_pipeline(result: Mapping, account: object,
         [
             ["信号日", _text(asof)],
             ["执行日", _text(execution_date)],
+            ["下单权限", _order_permission(card)],
             ["执行基准", _text(_get(card, "execution_basis"))],
             ["价格口径", _text(_get(card, "price_basis_note"))],
             ["调仓后现金（元）", _fmt(cash_end, money=True)],
@@ -697,7 +759,7 @@ def _render_pipeline(result: Mapping, account: object,
         "代码", "名称", "方向", "当前股数", "目标股数", "增减股数",
         "参考价（元）", "价格日", "预估金额（元）", "预估费用（元）", "预估滑点（元）", "说明",
     ]
-    if live_trade:
+    if may_order:
         lines.append("## 买入清单")
     else:
         lines.append("## 买入方向（观察 · **不可下单**）")
@@ -708,7 +770,7 @@ def _render_pipeline(result: Mapping, account: object,
         lines.append("（本轮无买入动作）")
     lines.append("")
 
-    if live_trade:
+    if may_order:
         lines.append("## 卖出清单")
     else:
         lines.append("## 卖出方向（观察 · **不可下单**）")
@@ -856,13 +918,16 @@ def _render_pipeline(result: Mapping, account: object,
         lines.append("")
 
     # ---- 挂单清单 / 观察清单 ----
-    # 🔴 **观察态 ⇒ 这一段不许长成「挂单清单」**：
+    # 🔴 **不可下单 ⇒ 这一段不许长成「挂单清单」**：
     #    实测事故（2026-11-06）：观察态报告里出现了
     #    「## 挂单清单（次日开盘人工执行）」＋「按本表在券商 App 手工挂单」
     #    ⇒ 顶部有警示块也没用 ⇒ **正文仍在教人下单** ⇒ 违反「结构性不可下单」。
     #    ⇒ 观察态改成「**观察清单（不可下单）**」：标题、正文提示、每行状态列
     #    三处都写明**禁用**，让任何人单独截取这张表也不会误当挂单指令。
-    if live_trade:
+    # 🔴 2026-12-01（用户拍板 §三 · 铁律）：判据从「只看 `live_trade`」改成
+    #    「**实盘态 且** 执行卡 `order_enabled`」⇒ **实盘态但日历门禁未放行**
+    #    （`order_enabled=False` / 缺键）也**不许**长成挂单清单（fail-closed）。
+    if may_order:
         lines.append("## 挂单清单（次日开盘人工执行）")
         lines.append("")
         lines.append(
@@ -872,15 +937,23 @@ def _render_pipeline(result: Mapping, account: object,
     else:
         lines.append("## 观察清单（**不可下单** · 挂单禁用）")
         lines.append("")
-        lines.append(
-            "🔴 **本表不可下单**：本轮是**观察态**（未开 `--live-trade`）⇒ "
-            "**不产生实盘信号**、**未发信**。下表仅用于**观察**排序与方向的当日演化；"
-            "参考价为**信号日收盘价**（≠ 节点日成交价），**不是**下单指令。"
-        )
+        if live_trade:
+            lines.append(
+                "🔴 **本表不可下单**：本轮是**实盘态**（已开 `--live-trade`）但执行卡的"
+                "**下单权限未放行** ⇒ **不许下单**（**发信口径不变**）。"
+                "下表仅用于**观察**排序与方向的当日演化；"
+                "参考价为**信号日收盘价**（≠ 节点日成交价），**不是**下单指令。"
+            )
+        else:
+            lines.append(
+                "🔴 **本表不可下单**：本轮是**观察态**（未开 `--live-trade`）⇒ "
+                "**不产生实盘信号**、**未发信**。下表仅用于**观察**排序与方向的当日演化；"
+                "参考价为**信号日收盘价**（≠ 节点日成交价），**不是**下单指令。"
+            )
         lines.append("")
     tradable = buckets["buy"] + buckets["sell"]
     if tradable:
-        if live_trade:
+        if may_order:
             lines.extend(_table(
                 ["代码", "名称", "方向", "股数", "参考价（元）"],
                 [
@@ -910,7 +983,7 @@ def _render_pipeline(result: Mapping, account: object,
                 ],
             ))
     else:
-        lines.append("（本轮无挂单动作）" if live_trade else "（本轮无动作）")
+        lines.append("（本轮无挂单动作）" if may_order else "（本轮无动作）")
     lines.append("")
     generated_at = _get(result, "generated_at")
     lines.append(f"- 报告生成时间：{_cell(generated_at)}")
@@ -921,6 +994,27 @@ def _render_pipeline(result: Mapping, account: object,
 # =============================================================================
 # 4. 公开 API
 # =============================================================================
+def _order_permission(card: dict) -> str:
+    """🔴 2026-12-01（用户拍板 §三 · 铁律）：**日历门禁**的结论必须进披露面。
+
+    「可下单」＝ `live_trade` **且** 有合法执行日 **且** 不在静默防守窗口
+    ⇒ 三者缺一 ⇒ **不可下单**（并写清**是哪一条**拦的，不许只写一个「否」）。
+    """
+    enabled = _get(card, "order_enabled")
+    if enabled is True:
+        return "✅ 可下单（实盘态 ＋ 有合法执行日 ＋ 不在静默防守窗口）"
+    if enabled is False:
+        gate = _get(card, "calendar_gate") or {}
+        reason = str(gate.get("reason") or "")
+        if reason:
+            return f"❌ **不可下单**（{reason}）"
+        notice = str(_get(card, "notice") or "")
+        if notice:
+            return f"❌ **不可下单**（{notice[:100]}）"
+        return "❌ **不可下单**（观察态：挂单禁用）"
+    return PLACEHOLDER
+
+
 def render_report(result: dict, *, account: dict | None = None,
                   asof: str | None = None,
                   live_trade: bool | None = None) -> str:
@@ -933,6 +1027,10 @@ def render_report(result: dict, *, account: dict | None = None,
         **不参与任何计算**（不反推总资产、不重算占比）。
     asof   : 报告日期 —— 缺省取 ``result["asof"]``。
     live_trade: 实盘态开关 —— 缺省取 ``result["live_trade"]``（缺省 False = **观察态**）。
+
+    🔴 2026-12-01：「可下单」**不**由 ``live_trade`` 单独决定 ⇒ 报告里能不能渲染
+    「挂单清单」看的是**执行卡 ``order_enabled``**（缺键 ⇒ 不可下单 ⇒ fail-closed）；
+    「可发信」仍**只**由 ``live_trade`` 决定（实盘态 ⇒ 照发信）。
 
     返回
     ----

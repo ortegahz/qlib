@@ -1256,7 +1256,8 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
                  calendar_path: str | Path | None = None, preflight_only: bool = False,
                  skip_llm: bool = False, llm_timeout: float | None = None,
                  reasoning_effort: str = "", refresh_scores: bool = True,
-                 live_trade: bool = False) -> dict:
+                 live_trade: bool = False,
+                 silent_defense: bool = False) -> dict:
     """**统一流水线**：六阶段全流程 → 落一个**不可变快照** → 确定性执行卡片。
 
     参数
@@ -1269,6 +1270,10 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
         执行卡**挂单禁用**、**不发信**、节点日重算失败**可降级**（只披露）；
         ``True`` ⇒ 实盘态：执行卡可下单、允许发信、节点日重算失败**整轮崩**
         （fail-closed：拿不到节点日价就不许出节点日清单）。
+    silent_defense:
+        🔴 2026-12-01（用户拍板 §三 · 铁律）：**静默防守窗口**标记（由
+        ``daily/main.py`` 的 ``calendar_gate.describe_day(asof)`` 给出）
+        ⇒ **窗口内严禁任何买入指令** ⇒ 执行卡强制降级为观察卡（挂单禁用）。
     preflight_only:
         **前置判定**模式：不取数、不写产物、不调 LLM（只算「能不能跑」）。
 
@@ -1326,7 +1331,7 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
     node_json = run_path / f"node_reprice_{signal_date.replace('-', '')}.json"
     decision_json = run_path / "tradingagents_decision.json"
     decision_md = run_path / "tradingagents_decision.md"
-    execution_date = DC.NEXT_EXECUTION_DATE if signal_date == DC.NEXT_SIGNAL_DATE else None
+    execution_date = _resolve_execution_date(signal_date)
     llm_timeout = _resolve_llm_timeout(llm_timeout)
     llm_env_overrides: dict[str, str] = {}
     if reasoning_effort:
@@ -1687,7 +1692,7 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
     #    也不用信号日旧价冒充节点日价。
     node_reprice_error: str | None = None
     try:
-        _run_cmd([
+        _reprice_cmd = [
             DC.QL_PY, str(_RESEARCH_ROOT / "reprice_node_day.py"),
             "--node-date", signal_date,
             "--plan", str(plan_json),
@@ -1697,7 +1702,16 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
             "--total-assets", f"{DC.TOTAL_ASSETS}",
             "--total-assets-basis", "plan",
             "--out-dir", str(run_path),
-        ], step=STEP_REPRICE)
+        ]
+        if live_trade:
+            # 🔴 2026-12-02（用户复盘发现）：实盘态把**券商实测费率**（万 2.32 ＋ 未免五 5 元）
+            #    传进重算工具 —— **只用于费用披露**，重算的股数/金额计算仍走**回测冻结口径**
+            #    （`plan.meta.params.commission_bp`）⇒ 两套口径**分层**，不许混算。
+            _reprice_cmd += [
+                "--live-commission-rate", f"{DC.COMMISSION_RATE}",
+                "--live-min-commission", f"{DC.MIN_COMMISSION}",
+            ]
+        _run_cmd(_reprice_cmd, step=STEP_REPRICE)
         notes.append(f"✅ 节点日重算已产出：{node_json}")
     except Exception as exc:
         if live_trade:
@@ -1717,7 +1731,20 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
     if node_reprice_error is None:
         node_payload = json.loads(node_json.read_text(encoding="utf-8"))
         _actions = node_payload.get("actions") or []
-        _exec_date = node_payload.get("meta", {}).get("execution_date") or execution_date
+        # 🔴 2026-12-01（用户拍板 §三 · 铁律）：**执行日只认锁死日历**
+        #    （`DC.NEXT_SIGNAL_DATE` ⇒ `DC.NEXT_EXECUTION_DATE`；否则 None）。
+        #    🔴 旧口径 `node_payload.meta.execution_date or execution_date`
+        #    ⇒ **节点日重算自造执行日**（节点日 + 1 交易日）
+        #    ⇒ 11-30 实盘批次**凭空造出一张 12-01 执行卡**（而 12-01 只是信号日）
+        #    ⇒ 本轮**只认锁死日历**；节点自带日期若不一致 ⇒ 如实披露、以日历为准。
+        _exec_date = execution_date
+        _node_exec = node_payload.get("meta", {}).get("execution_date")
+        if _node_exec and _exec_date and str(_node_exec) != str(_exec_date):
+            notes.append(
+                f"⚠️ 节点日重算自带的执行日（{_node_exec}）与**锁死日历**"
+                f"（{_exec_date}）不一致 ⇒ **以锁死日历为准**"
+                "（不许节点日重算自造执行日）。"
+            )
     else:
         _actions = plan_payload.get("actions") or []
         _exec_date = execution_date
@@ -1731,6 +1758,7 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
         live_trade=live_trade,
         node_reprice_ok=(node_reprice_error is None),
         node_reprice_error=node_reprice_error or "",
+        silent_defense=bool(silent_defense),
     )
     notes.append(
         f"✅ 执行卡片已组装：{len(card.get('orders') or [])} 条动作"
@@ -1790,8 +1818,41 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
 # =============================================================================
 # C. 组合算术 —— 执行卡片（研究链里**没有**的硬约束都在这里）
 # =============================================================================
+def _limit_price_band(
+    price: float | None,
+    slippage_rate: float,
+    tick: float = 0.001,
+) -> tuple[float | None, float | None]:
+    """每股**限价参考区间** = 参考价 ± 滑点估算，**至少 1 个最小价位**（ETF 0.001）。
+
+    🔴 2026-12-02（用户复盘发现）：旧交付面把**金额**口径的 `est_slippage`
+    （元）直接当**每股价格**加减 ⇒ 区间被放大约 100 倍
+    （512890 变成 0.7227 ~ 1.7693）⇒ **下单完全不可用**。
+    ⇒ 这里给**每股**口径：半宽 = 参考价 × 滑点率，**下限 1 个价位**
+    （价格最小变动单位），并落到价位网格上。
+    """
+    if price is None:
+        return None, None
+    try:
+        px = float(price)
+    except (TypeError, ValueError):
+        return None, None
+    half = abs(px) * float(slippage_rate or 0.0)
+    if half < tick / 2.0:
+        half = tick / 2.0
+    low = round(px - half, 3)
+    high = round(px + half, 3)
+    # 落到价位网格上（ETF 报价 0.001），并保证区间**至少跨 1 个价位**
+    low = max(low, round(px - tick, 3))
+    high = min(high, round(px + tick, 3))
+    if high - low < tick - 1e-9:
+        low = round(px - tick, 3)
+        high = round(px + tick, 3)
+    return low, high
+
+
 def _est_fee(amount: float, side: str | None) -> float:
-    """费用估算：**买入 = 卖出** = max(金额×佣金率, 最低佣金)（场内 ETF **免印花税**）。
+    """费用估算：**买入 = 卖出** = max(金额×佣金率, 最低佣金) ＋ 金额×过户费（场内 ETF **免印花税**）。
 
     🔴 2026-11-27（P2：ETF 卖出侧印花税归零）：旧口径在**卖出侧**叠加千一印花税
        ⇒ 同一金额下卖出费**一定**高于买入费 ⇒ **高估交易摩擦**，且与研究链**不同源**
@@ -1799,9 +1860,19 @@ def _est_fee(amount: float, side: str | None) -> float:
        ⇒ 现在**同金额卖出费 == 买入费 == max(金额×佣金率, 最低佣金)**。
     ⚠️ ``side`` 只作**语义标注**（买入 / 卖出 / 持有），**不再改数值**；
        **股票线另计**（个股卖出单边千一），但**本链只跑 ETF**。
+
+    🔴 2026-12-01（实盘真实费率固化 · 用户 2026-11-30 实测「万 2.32 · 未免五」）：
+       * **最低 5 元优先**（`max(额×费率, 5.00)`）**保持不变** —— 这正是用户账户
+         的真实行为（单笔 ≲ 2 万元 ⇒ 起征线 ≈ 21,552 元 ⇒ **全额按 5 元计**）；
+       * 过户费（`DC.TRANSFER_FEE_RATE`）**并入**费用口径（当前 **0.0** ⇒ 数值恒为 0
+         ⇒ **不改变任何既有金额**）⇒ 让「**披露口径**」与「**计算口径**」真正同一口径
+         （否则卡上披露一个费率、计算里却不用它 ⇒ 口径说谎）。
     """
     amt = abs(float(amount))
-    return max(amt * float(DC.COMMISSION_RATE), float(DC.MIN_COMMISSION))
+    fee = max(amt * float(DC.COMMISSION_RATE), float(DC.MIN_COMMISSION))
+    #: 🔴 过户费（场内 ETF 口径，当前恒为 0.0）—— **不享受** 5 元下限，故**另计**。
+    fee += amt * float(DC.TRANSFER_FEE_RATE)
+    return fee
 
 
 def _buy_cost(amount: float) -> float:
@@ -1958,6 +2029,26 @@ def persist_execution_card(
     return path
 
 
+def _resolve_execution_date(signal_date: object = None) -> str | None:
+    """🔴 2026-12-01（用户拍板 §三 · 铁律）：**执行日只认锁死日历**。
+
+    【钉的是什么】
+    旧口径在**交付层**从**节点日重算产物**里取执行日
+    （``node_payload.meta.execution_date`` ＝ 节点日 + 1 交易日）
+    ⇒ **非信号日自造执行日** ⇒ 11-30 实盘批次**凭空造出一张 12-01 执行卡**
+    （而 12-01 只是**信号日**，12-02 才是执行日）⇒ 下游差点误下单。
+
+    【口径】执行日 ＝ **锁死日历**：
+      * ``signal_date == DC.NEXT_SIGNAL_DATE`` ⇒ ``DC.NEXT_EXECUTION_DATE``；
+      * 其余（**非**信号日，**含执行日本身**）⇒ ``None``
+        ⇒ **没有合法执行日** ⇒ 执行卡**不许**可下单
+        （闸在 ``build_execution_card`` 的 ``order_enabled``）。
+    """
+    if str(signal_date or "") == str(DC.NEXT_SIGNAL_DATE):
+        return str(DC.NEXT_EXECUTION_DATE)
+    return None
+
+
 def build_execution_card(*, actions: list[dict] | None = None, account: Any = None,
                          asof: object = None, execution_date: object = None,
                          prices: Any = None, node_json: dict | None = None,
@@ -1967,7 +2058,8 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
                          cash_buffer_max: float | None = None,
                          live_trade: bool = False,
                          node_reprice_ok: bool = True,
-                         node_reprice_error: str = "") -> dict:
+                         node_reprice_error: str = "",
+                         silent_defense: bool = False) -> dict:
     """把研究链的动作表折算成**可下单的执行卡片**（含研究链没有的硬约束）。
 
     硬约束（全部来自 ``daily_config``）：
@@ -2339,6 +2431,9 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
             "est_amount": est_amount,
             "est_fee": est_fee,
             "est_slippage": est_slippage,
+            # 🔴 2026-12-02：每股**限价参考区间**（供手工挂单直接取用）
+            "limit_price_low": _limit_price_band(price, DC.SLIPPAGE_RATE)[0],
+            "limit_price_high": _limit_price_band(price, DC.SLIPPAGE_RATE)[1],
             "capped": capped,
             "cap_note": cap_note,
             "reason": str(act.get("reason") or ""),
@@ -2552,6 +2647,21 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
             f"{rule_reserve_req:.2f} 元（总资产 × {DC.CASH_RESERVE_RATIO:.0%}）"
             f" ⇒ **权益超配**（每日链不再强制该线 ⇒ 由规则层/交付闸门判红）"
         )
+    # 🔴 2026-12-02（用户复盘发现）：**生效权益上限**必须**上卡** ——
+    #    12-01 那张卡把上限跳到 80% 而卡上**只字未提** ⇒ 用户无从判红。
+    #    ⇒ 逐分支镜像生产口径（`final_rebalance_plan.ta_screening`）：
+    #       effective_cap / base_cap / stance / reason / breach 全部**如实上卡**。
+    _ta_screen = (plan_json or {}).get("ta_screening") or {}
+    _cap_rec = _ta_screen.get("equity_cap_ta_recommendation") or {}
+    _cap_eff = _ta_screen.get("equity_cap_effective")
+    if isinstance(_cap_eff, (int, float)) and not isinstance(_cap_eff, bool):
+        warnings.append(
+            f"ℹ️ **生效权益上限 {float(_cap_eff):.0%}**"
+            f"（基础上限 {_ta_screen.get('equity_cap')}｜TA 立场 {_cap_rec.get('stance')}"
+            f"｜口径 {_cap_rec.get('reason')}）"
+            "⇒ 本轮权益**只能用到这个比例**；目标席位建不满的部分**归现金躺平**"
+            "（不为了凑满目标而超配）"
+        )
     card = {
         "asof": run_paths.normalize_date(asof),
         "execution_date": run_paths.normalize_date(execution_date),
@@ -2567,6 +2677,9 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
         "orders": orders,
         #: 🔴 2026-11-23：**标的级终态归并**的逐条披露（审计要看得到「哪只被合并过」）
         "merge_disclosure": _merge_disp,
+        #: 🔴 2026-12-02：**生效权益上限的逐分支镜像**（stance / 上限 / 理由）
+        #:    ⇒ 此前卡上只字未提上限，用户看到 80% 的旧卡无从判红。
+        "equity_cap_ta_recommendation": _cap_rec or None,
         "post_trade": {
             "cash": cash_end_value,
             "equity_amount": round(equity_amount, 2),
@@ -2615,12 +2728,30 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
             "commission_rate": float(DC.COMMISSION_RATE),
             "min_commission": float(DC.MIN_COMMISSION),
             "stamp_duty_rate": float(DC.STAMP_DUTY_RATE),
+            "transfer_fee_rate": float(DC.TRANSFER_FEE_RATE),
             "slippage_rate": float(DC.SLIPPAGE_RATE),
+            # 🔴 2026-12-02：生效权益上限**上卡**（逐分支镜像生产口径）
+            "equity_cap_effective": _ta_screen.get("equity_cap_effective"),
+            "equity_cap_base": _ta_screen.get("equity_cap"),
+            "equity_cap_stance": _cap_rec.get("stance"),
+            "equity_cap_reason": _cap_rec.get("reason"),
+            "equity_cap_breach": _ta_screen.get("equity_cap_breach"),
         },
     }
+    # 🔴 2026-12-01（用户拍板 §三 · 铁律）：**日历门禁 fail-closed**
+    #    ⇒ 「可下单」必须**同时**满足三条：
+    #      ① `live_trade=True`（实盘态）；
+    #      ② **有合法执行日**（`execution_date` 只认锁死日历
+    #         ＝ `DC.NEXT_SIGNAL_DATE` ⇒ `DC.NEXT_EXECUTION_DATE`；否则 None）
+    #         ⇒ **非信号日 ⇒ 没有执行日 ⇒ 一律不许下单**；
+    #      ③ **不在静默防守窗口**（窗口内严禁任何买入指令）。
+    _exec_ok = execution_date is not None
+    _buy_ok = _exec_ok and not bool(silent_defense)
     # 🔴 **副作用开关**：``live_trade=False``（缺省）⇒ 观察卡（**挂单禁用**）
     card["live_trade"] = bool(live_trade)
-    card["order_enabled"] = bool(live_trade)
+    card["order_enabled"] = bool(live_trade) and _buy_ok
+    card["execution_date_present"] = bool(_exec_ok)
+    card["silent_defense"] = bool(silent_defense)
     if not live_trade:
         # 🆕 **观察卡**：打上水印 + 禁用标记 ⇒ 任何下游/人工都不会误当实盘挂单
         card["observation_only"] = True
@@ -2630,6 +2761,30 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
             f"{snap_mod.OBSERVATION_WATERMARK}"
             "本卡仅用于观察当日 Alpha 与 ETF 排序演化，**不可下单**。"
         )
+        for _o in card.get("orders") or []:
+            _o["disabled"] = True
+            _o["order_enabled"] = False
+    elif not _buy_ok:
+        # 🔴 2026-12-01（用户拍板 §三 · 铁律）：**实盘态但日历门禁没放行**
+        #    ⇒ 强制降级成观察卡（挂单禁用）⇒ **不许**产出可下单卡。
+        #    ① 无执行日 ⇒ 本轮**不是**锁死信号日（执行日只认锁死日历）；
+        #    ② 静默防守窗口 ⇒ 窗口内严禁任何买入指令。
+        card["observation_only"] = True
+        card["disabled"] = True
+        card["watermark"] = snap_mod.OBSERVATION_WATERMARK
+        card["notice"] = (
+            f"{snap_mod.OBSERVATION_WATERMARK}"
+            + ("**本轮落在静默防守窗口 ⇒ 严禁任何买入指令**，"
+               if silent_defense else
+               "**本轮不是锁死信号日（执行日只认锁死日历）⇒ 没有合法执行日**，")
+            + " ⇒ 执行卡**不可下单**（发信/披露不受影响）。"
+        )
+        card["calendar_gate"] = {
+            "execution_date_present": bool(_exec_ok),
+            "silent_defense": bool(silent_defense),
+            "reason": ("静默防守窗口" if silent_defense
+                       else "非锁死信号日 ⇒ 无合法执行日"),
+        }
         for _o in card.get("orders") or []:
             _o["disabled"] = True
             _o["order_enabled"] = False

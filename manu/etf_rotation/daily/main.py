@@ -655,6 +655,39 @@ def _run_stages(args: argparse.Namespace, asof: str, snapshot_root: Path, log,
         return 0
     log_stage.info("交易日校验通过：%s 是 A 股交易日", asof)
 
+    # ---- 阶段 0.5：日历门禁 fail-closed（🔴 2026-12-01 用户拍板 §三 · 铁律）----
+    #    【钉的是什么】旧口径：`main.py` 只用了 `is_trading_day` **一道**门
+    #    ⇒ `describe_day` / `is_silent_defense_window` **两个能力在生产链上完全悬空**
+    #    ⇒ 非信号日跑 `--live-trade` 照样产出**可下单**执行卡
+    #    （11-30 实盘批次实测：凭空造出一张 **12-01** 执行卡，而 12-01 只是**信号日**）。
+    #    ⇒ 修法（**接线**这两个能力）：
+    #      ① **非锁死信号日** ⇒ 执行卡**不许**可下单（由 `agents_rebalance` 的
+    #         「执行日**只认锁死日历**」＋「无执行日 ⇒ 挂单禁用」落地）；
+    #      ② **静默防守窗口** ⇒ **禁买入**（`silent_defense=True` ⇒ 同样挂单禁用）。
+    #    ⚠️ **只降「可下单」，不降「发信/披露」** ⇒ 非信号日的日报邮件照发。
+    try:
+        _day = calendar_gate.describe_day(asof)
+    except Exception as exc:
+        raise StageError("calendar_gate", exc) from exc
+    _is_signal_day = bool(_day.get("is_signal_date"))
+    _is_silent = bool(_day.get("is_silent_defense"))
+    #: 🔴 2026-12-01（用户拍板 §三 · 铁律）：**「合法执行日」只有一个口径**
+    #:    —— **执行日只认信号日**（`calendar_gate.describe_day` 与
+    #:    `agents_rebalance._resolve_execution_date` 同义）
+    #:    ⇒ 日志与执行卡**不再互相打架**（旧口径：执行日当天日志写
+    #:    「合法执行日=2026-12-02」、执行卡却写「没有合法执行日 ⇒ 不可下单」）。
+    _exec_date = _day.get("execution_date")
+    _gate_pass = bool(_is_signal_day and not _is_silent)
+    log_stage.info(
+        "当日口径：信号日=%s｜静默防守=%s｜本轮可下单的执行日=%s｜门禁放行=%s｜结论=%s｜%s",
+        _is_signal_day,
+        _is_silent,
+        _exec_date or "无（执行日只认信号日）",
+        "放行" if _gate_pass else "不放行",
+        "可下单卡" if (live_trade and _gate_pass) else "观察卡（不可下单）",
+        _day.get("reason"),
+    )
+
     # ---- 建快照（本轮唯一产物根）------------------------------------------
     snap = snap_mod.create_snapshot(snapshot_root, asof=asof, live_trade=live_trade,
                                     model_version=model_version)
@@ -662,9 +695,31 @@ def _run_stages(args: argparse.Namespace, asof: str, snapshot_root: Path, log,
     if state is not None:
         state["snapshot"] = snap
         state["run_dir"] = run_dir
+    #: 🔴 2026-12-01：日历门禁的**结论必须落进 manifest**（审计看得见
+    #:    「这一轮到底能不能下单」⇒ 绝不静默降级）。
+    if not _is_signal_day:
+        snap.set_skipped(
+            "signal_day_gate",
+            f"{asof} 不是锁死信号日（DC.NEXT_SIGNAL_DATE={DC.NEXT_SIGNAL_DATE}）"
+            " ⇒ 执行卡**不可下单**（fail-closed）",
+        )
+    if _is_silent:
+        snap.set_skipped(
+            "silent_defense_gate",
+            f"{asof} 落在静默防守窗口（{DC.SILENT_DEFENSE_START} ~ "
+            f"{DC.SILENT_DEFENSE_END}）⇒ **严禁任何买入指令**",
+        )
     log_stage.info("📦 本轮快照目录：%s（live_trade=%s）", run_dir, live_trade)
     if live_trade:
-        log_stage.info("🔴 **实盘态（--live-trade）**：执行卡可下单、允许发信")
+        if _is_signal_day and not _is_silent:
+            log_stage.info("🔴 **实盘态（--live-trade）**：执行卡可下单、允许发信")
+        else:
+            log_stage.info(
+                "🔴 **实盘态（--live-trade）** ⇒ 但**日历门禁未放行**"
+                "（信号日=%s｜静默防守=%s）⇒ 执行卡**不可下单**"
+                "（**发信/披露不受影响**）",
+                _is_signal_day, _is_silent,
+            )
     else:
         log_stage.info("🧪 **观察态**（未开 --live-trade）：%s", snap_mod.OBSERVATION_DISCLAIMER)
     for item in flags["skipped"]:
@@ -875,6 +930,8 @@ def _run_stages(args: argparse.Namespace, asof: str, snapshot_root: Path, log,
             reasoning_effort=reasoning_effort,
             refresh_scores=refresh_scores,
             live_trade=live_trade,
+            #: 🔴 2026-12-01（用户拍板 §三 · 铁律）：静默防守窗口 ⇒ **禁买入**
+            silent_defense=_is_silent,
         )
     except Exception as exc:
         raise StageError("rebalance", exc) from exc

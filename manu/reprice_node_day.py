@@ -109,6 +109,56 @@ def _fee_rate(plan: dict) -> float:
     return (commission_bp + slippage_bp) / 10000.0
 
 
+def build_signal_freshness_warning(plan_asof, node_date) -> str:
+    """信号陈旧性披露 —— **按事实判定**，不是一句套话。
+
+    🔴 2026-12-02（用户复盘发现）：旧文案无论事实如何都写「🔴 信号未刷新 ……
+    本表**不是**「按新信号」的清单」⇒ 在**信号与节点日同期**的实盘真卡上
+    （信号日 == 节点日）也会出现 ⇒ 读者会误判这张卡是「非信号日预览卡」，
+    而事实是：信号与价格同期，**没有陈旧问题**。
+
+    判定：节点日 **晚于** 信号日 ⇒ 价格比信号新 ⇒ 信号确实没在节点日刷新（陈旧）；
+    同日或信号日更晚 ⇒ 同期 ⇒ 如实写「无陈旧问题」。
+    """
+    p = str(plan_asof or "").strip()
+    n = str(node_date or "").strip()
+    if not p:
+        return (
+            "🔴 **信号来源不可考**：计划件没带 `asof` ⇒ 无法判定信号新鲜度 ⇒ "
+            "本表**不是**「按新信号」的清单。"
+        )
+    if n and p < n:
+        return (
+            f"🔴 **信号未刷新**：本次**只重算股数与金额**，信号（名单 + 目标权重）仍来自计划件"
+            f"（信号日 {p} < 节点日 {n}）⇒ 本表**不是**「按新信号」的清单。"
+        )
+    return (
+        f"ℹ️ **信号与节点日同期**（信号日 {p} == 节点日 {n}）⇒ 信号与价格同期，"
+        f"**无陈旧问题**；本表只重算股数与金额（名单 + 目标权重来自计划件）。"
+    )
+
+
+def build_live_fee_note(commission_rate, min_commission) -> str:
+    """实盘费用口径披露（**只披露，不改股数计算**）。
+
+    🔴 2026-12-02（用户复盘发现）：重算口径用的是**回测冻结佣金**（1.5 bp），
+    而实盘下单按**券商实测**（万 2.32 ＋ 未免五 5 元）⇒ 两者是**两套口径**，
+    卡上只写前者 ⇒ 读者以为「算账还在用回测理想参数」。
+    ⇒ 这里把实测口径**显式并列**出来（不改重算的股数/金额计算）。
+    """
+    if commission_rate is None:
+        return ""
+    bp = float(commission_rate) * 10000.0
+    txt = f"ℹ️ **实盘下单口径（券商实测）**：佣金 {bp:.2f} bp（万 {bp:.2f}）"
+    if min_commission is not None and float(min_commission) > 0:
+        txt += f"＋**单笔最低 {float(min_commission):.2f} 元（未免五）**"
+    txt += (
+        "＋印花税/过户费 0 ⇒ 卡上各笔 `est_fee` 按**此**口径计"
+        "（**与上面的回测冻结口径不同，属设计分层**：股数按冻结口径定，下单费用按实测口径算）。"
+    )
+    return txt
+
+
 def _resolve_price(
     act: dict,
     code: str,
@@ -1144,6 +1194,13 @@ def main() -> int:
                     help="清仓/止损门槛（元）覆盖；缺省 = config.MIN_TRADE_AMOUNT_LIQUIDATE")
     ap.add_argument("--no-small-account-fallback", action="store_true",
                     help="关闭小资金兜底（额度不足时不集中买入候选 #1；默认开）")
+    # 🔴 2026-12-02：实盘态**披露**口径 —— 回测冻结佣金（1.5 bp）与券商实测佣金
+    #    （万 2.32 ＋ 未免五 5 元）是**两套口径** ⇒ 重算用冻结口径、下单费用用实测口径。
+    #    这里把实测口径传进来**只用于披露**（**不改**股数/金额计算）。
+    ap.add_argument("--live-commission-rate", type=float, default=None,
+                    help="实盘佣金率（如 0.000232）；只用于费用披露，不改股数计算")
+    ap.add_argument("--live-min-commission", type=float, default=None,
+                    help="实盘单笔最低佣金（如 5.0，未免五）；只用于费用披露，不改股数计算")
     args = ap.parse_args()
 
     node_date = _parse_date(args.node_date)
@@ -1352,15 +1409,20 @@ def main() -> int:
     )
     risk = [
         f"🔴 **节点日收盘价 ≠ 执行日成交价**：本清单的股数按 **{node_date} 收盘价**折算，"
-        f"实际在执行日 **{execution_date or '（未算出）'} 收盘**成交 ⇒ 成交股数/金额与本表可能不同。",
-        f"🔴 **信号未刷新**：本次**只重算股数与金额**，信号（名单 + 目标权重）仍来自计划件"
-        f"（信号日 {plan_asof}）⇒ 本表**不是**「按新信号」的清单。"
-        f"ℹ️ 数据面：{_s_note}。",
+        f"实际在执行日 **{execution_date or '（未算出）'}** 按**该日实际成交价**成交"
+        "（执行节奏口径见执行卡 `execution_basis`）⇒ 成交股数/金额与本表可能不同。",
+        # 🔴 2026-12-02：`node_date` 在本函数里**就是 str**（`_parse_date` 归一成
+        #    "YYYY-MM-DD"）⇒ 旧写法 `.isoformat()` 直接 AttributeError（**该修复
+        #    此前从未被执行过** ⇒ 真跑批次时崩）⇒ 这里直接传 str
+        #    （被调函数内部 `str(...)` 归一，date 对象也能吃）。
+        build_signal_freshness_warning(plan_asof, node_date)
+        + f"ℹ️ 数据面：{_s_note}。",
         f"🔴 **账户口径可能已过期**：{account_note}。",
         _basis_risk,
         f"🔴 **整手与费用口径**：整手 {LOT} 份、佣金 {commission_bp:.1f} bp + 滑点 "
         f"{slippage_bp:.1f} bp（单边 {fee_rate * 10000:.1f} bp）⇒ 股数取整缺口 "
-        f"{(result['landing']['lot_rounding_gap'] or 0):.2f} 元自动留现金。",
+        f"{(result['landing']['lot_rounding_gap'] or 0):.2f} 元自动留现金。"
+        + build_live_fee_note(args.live_commission_rate, args.live_min_commission),
     ]
     if off_plan_holdings:
         risk.append(
@@ -1422,6 +1484,9 @@ def main() -> int:
             "commission_bp": commission_bp,
             "slippage_bp": slippage_bp,
             "fee_rate": fee_rate,
+            # 🔴 2026-12-02：实盘费用口径（**仅披露**；股数计算仍用上面的冻结口径）
+            "live_commission_rate": args.live_commission_rate,
+            "live_min_commission": args.live_min_commission,
             "lot_size": LOT,
             "scope": "只重算股数/金额（价格口径）；不改信号、不改目标权重、不改账户快照",
         },

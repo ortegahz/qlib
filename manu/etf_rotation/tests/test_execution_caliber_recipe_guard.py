@@ -9,9 +9,9 @@
     ⇒ 配方清单是**按窄模式 grep** 得到的
     ⇒ 所有「用『收盘』表达执行时点、但不落在该短语上」的表述**全部漏掉**。
   * 本文件用 **AST 全量字符串字面量抽取**重扫 **6 个交付相关文件**：
-    **103 条**含「收盘 / 开盘」的字符串字面量 ⇒ 逐条登记（``REGISTRY``）：
-      - ``MUST``   **48 条** = **执行时点口径**（改盘口时**必须**改）
-      - ``BASIS``  **29 条** = **价格基准口径**（信号日收盘价仍是折算基准 ⇒ **保留**）
+    **106 条**含「收盘 / 开盘」的字符串字面量 ⇒ 逐条登记（``REGISTRY``）：
+      - ``MUST``   **50 条** = **执行时点口径**（改盘口时**必须**改）
+      - ``BASIS``  **30 条** = **价格基准口径**（信号日收盘价仍是折算基准 ⇒ **保留**）
       - ``NEUTRAL`` **26 条** = 与两者都无关（docstring / MA 计算 / 免责声明）
     🔴 **解释器前提**：登记序号按 ``(lineno, end_lineno, col_offset)`` 排序 ⇒ 依赖
     **PEP 701**（**Python ≥ 3.12**）的 f-string 位置信息；低版本（3.8~3.11）下
@@ -162,10 +162,11 @@ REGISTRY = (
     ("manu/etf_rotation/daily/agents_rebalance.py", 9, "NEUTRAL", '✅ **趋势完好**：收盘 高于 MA （安全垫 ）'),
     ("manu/etf_rotation/daily/agents_rebalance.py", 10, "NEUTRAL", '**统一流水线**：六阶段全流程 → 落一个**不可变快照** → 确定性执行卡片。 参数 '),
     ("manu/etf_rotation/daily/agents_rebalance.py", 11, "NEUTRAL", '把研究链的动作表折算成**可下单的执行卡片**（含研究链没有的硬约束）。 硬约束（全部来自 '),
-    # ── 每日报告（daily/report.py）（3 条口径字面量）
+    # ── 每日报告（daily/report.py）（4 条口径字面量）
     ("manu/etf_rotation/daily/report.py", 0, "MUST", '## 挂单清单（次日开盘人工执行）'),
     ("manu/etf_rotation/daily/report.py", 1, "BASIS", '按本表在券商 App 手工挂单，参考价 = 信号日收盘价，实际成交价可能不同。'),
-    ("manu/etf_rotation/daily/report.py", 2, "BASIS", '🔴 **本表不可下单**：本轮是**观察态**（未开 `--live-trade`）⇒ **'),
+    ("manu/etf_rotation/daily/report.py", 2, "BASIS", '🔴 **本表不可下单**：本轮是**实盘态**（已开 `--live-trade`）但执行卡的'),
+    ("manu/etf_rotation/daily/report.py", 3, "BASIS", '🔴 **本表不可下单**：本轮是**观察态**（未开 `--live-trade`）⇒ **'),
     # ── 节点日历（daily/calendar_gate.py）（14 条口径字面量）
     ("manu/etf_rotation/daily/calendar_gate.py", 0, "NEUTRAL", '下一个调仓节点（口径与研究链 `analyze.py::_next_rebalance` 对'),
     ("manu/etf_rotation/daily/calendar_gate.py", 1, "MUST", '收盘出信号、执行日 = 之后第'),
@@ -181,34 +182,37 @@ REGISTRY = (
     ("manu/etf_rotation/daily/calendar_gate.py", 11, "MUST", '开盘）'),
     ("manu/etf_rotation/daily/calendar_gate.py", 12, "MUST", '是上一信号日的**执行日**（DC.NEXT_EXECUTION_DATE） ⇒ 执行卡在*'),
     ("manu/etf_rotation/daily/calendar_gate.py", 13, "MUST", '是上一信号日的**执行日**（DC.NEXT_EXECUTION_DATE） ⇒ 执行卡在*'),
-    # ── 研究报告（analyze.py）（26 条口径字面量）
+    # ── 研究报告（analyze.py）（29 条口径字面量）
     ("manu/etf_rotation/analyze.py", 0, "NEUTRAL", '🔴 **数据新鲜度守卫**（M-R，2026-11-05 05:2x 新增）。 【为什么必须'),
     ("manu/etf_rotation/analyze.py", 1, "NEUTRAL", '🔴 **ETF 行情数据够不到信号日**：`` 最新只到 ，而信号日是 （数据落后 ****'),
     ("manu/etf_rotation/analyze.py", 2, "NEUTRAL", '** 个自然日） ⇒ 拒绝出报告。 原因：特征层按「`date <= asof` 截断后取最'),
     ("manu/etf_rotation/analyze.py", 3, "NEUTRAL", '🔴 **ETF 行情在信号日当天没有任何 bar**：`` 覆盖到 ，但 ** 当天一只 E'),
     ("manu/etf_rotation/analyze.py", 4, "NEUTRAL", '当天一只 ETF 的 bar 都没有** ⇒ 特征层会退回用**更早的收盘价**算 MA/动'),
-    ("manu/etf_rotation/analyze.py", 5, "MUST", '收盘出信号 ⇒ 执行日'),
-    ("manu/etf_rotation/analyze.py", 6, "MUST", '信号日 收盘出信号 ⇒ 执行日 （T+ 收盘执行）'),
-    ("manu/etf_rotation/analyze.py", 7, "MUST", '收盘执行）'),
-    ("manu/etf_rotation/analyze.py", 8, "MUST", 'T 日收盘出信号、T+ 收盘执行（config.EXECUTION_LAG_DAYS=）'),
-    ("manu/etf_rotation/analyze.py", 9, "MUST", 'T 日收盘出信号、T+'),
-    ("manu/etf_rotation/analyze.py", 10, "MUST", '收盘执行（config.EXECUTION_LAG_DAYS='),
-    ("manu/etf_rotation/analyze.py", 11, "NEUTRAL", '收盘价跌破 MA（破位）⇒ 不许新开仓'),
-    ("manu/etf_rotation/analyze.py", 12, "NEUTRAL", '收盘价跌破 MA'),
-    ("manu/etf_rotation/analyze.py", 13, "NEUTRAL", '新开仓标的收盘价须站上 MA（防守资产豁免；已持有的留给 MA 规则）'),
-    ("manu/etf_rotation/analyze.py", 14, "NEUTRAL", '新开仓标的收盘价须站上 MA'),
-    ("manu/etf_rotation/analyze.py", 15, "MUST", '成本口径：佣金 bp/边 + 滑点 bp/边（压力情景 bp + bp）；迟滞缓冲 hold'),
-    ("manu/etf_rotation/analyze.py", 16, "MUST", '用于压换手，但**换手仍是主要成本项**；人工收盘前挂单的成交偏差（集合竞价、盘口深度、涨跌'),
-    ("manu/etf_rotation/analyze.py", 17, "NEUTRAL", '本线用**日线收盘价**计算动量与破位，**未建模**折溢价率、跟踪误差、成分股停牌与指数调'),
-    ("manu/etf_rotation/analyze.py", 18, "NEUTRAL", '本线用**日线收盘价**计算动量与破位，**未建模**折溢价率、跟踪误差、成分股停牌与指数调'),
-    ("manu/etf_rotation/analyze.py", 19, "MUST", '**（T 日收盘出信号 / T+1 收盘执行，`execution_lag_days='),
-    ("manu/etf_rotation/analyze.py", 20, "MUST", '🔴 **执行日 = **（T 日收盘出信号 / T+1 收盘执行，`execution_la'),
-    ("manu/etf_rotation/analyze.py", 21, "MUST", '`）⇒ **12-01 只是信号日，真正下单在 12-02 收盘**；股数须按 **12-0'),
-    ("manu/etf_rotation/analyze.py", 22, "BASIS", '收盘价算的样例）。'),
-    ("manu/etf_rotation/analyze.py", 23, "NEUTRAL", '收盘价跌破 ⇒ 不许新开仓'),
-    ("manu/etf_rotation/analyze.py", 24, "MUST", 'T 日收盘信号，T+1 收盘执行'),
-    ("manu/etf_rotation/analyze.py", 25, "MUST", '**执行日（T+1 收盘）**'),
-    # ── 节点日重算（reprice_node_day.py）（16 条口径字面量）
+    ("manu/etf_rotation/analyze.py", 5, "MUST", 'T 日收盘出信号、T+'),
+    ("manu/etf_rotation/analyze.py", 6, "MUST", '收盘执行（config.EXECUTION_LAG_DAYS='),
+    ("manu/etf_rotation/analyze.py", 7, "MUST", 'T 日收盘出信号、T+ 收盘执行（config.EXECUTION_LAG_DAYS=）；当前日历未覆盖下一自然月 ⇒ 待补日历后重算'),
+    ("manu/etf_rotation/analyze.py", 8, "MUST", '收盘出信号 ⇒ 执行日'),
+    ("manu/etf_rotation/analyze.py", 9, "MUST", '信号日 收盘出信号 ⇒ 执行日 （T+ 收盘执行）'),
+    ("manu/etf_rotation/analyze.py", 10, "MUST", '收盘执行）'),
+    ("manu/etf_rotation/analyze.py", 11, "MUST", 'T 日收盘出信号、T+ 收盘执行（config.EXECUTION_LAG_DAYS=）'),
+    ("manu/etf_rotation/analyze.py", 12, "MUST", 'T 日收盘出信号、T+'),
+    ("manu/etf_rotation/analyze.py", 13, "MUST", '收盘执行（config.EXECUTION_LAG_DAYS='),
+    ("manu/etf_rotation/analyze.py", 14, "NEUTRAL", '收盘价跌破 MA（破位）⇒ 不许新开仓'),
+    ("manu/etf_rotation/analyze.py", 15, "NEUTRAL", '收盘价跌破 MA'),
+    ("manu/etf_rotation/analyze.py", 16, "NEUTRAL", '新开仓标的收盘价须站上 MA（防守资产豁免；已持有的留给 MA 规则）'),
+    ("manu/etf_rotation/analyze.py", 17, "NEUTRAL", '新开仓标的收盘价须站上 MA'),
+    ("manu/etf_rotation/analyze.py", 18, "MUST", '成本口径：佣金 bp/边 + 滑点 bp/边（压力情景 bp + bp）；迟滞缓冲 hold'),
+    ("manu/etf_rotation/analyze.py", 19, "MUST", '用于压换手，但**换手仍是主要成本项**；人工收盘前挂单的成交偏差（集合竞价、盘口深度、涨跌'),
+    ("manu/etf_rotation/analyze.py", 20, "NEUTRAL", '本线用**日线收盘价**计算动量与破位，**未建模**折溢价率、跟踪误差、成分股停牌与指数调'),
+    ("manu/etf_rotation/analyze.py", 21, "NEUTRAL", '本线用**日线收盘价**计算动量与破位，**未建模**折溢价率、跟踪误差、成分股停牌与指数调'),
+    ("manu/etf_rotation/analyze.py", 22, "MUST", '**（T 日收盘出信号 / T+1 收盘执行，`execution_lag_days='),
+    ("manu/etf_rotation/analyze.py", 23, "MUST", '🔴 **执行日 = **（T 日收盘出信号 / T+1 收盘执行，`execution_la'),
+    ("manu/etf_rotation/analyze.py", 24, "MUST", '`）⇒ **12-01 只是信号日，真正下单在 12-02 收盘**；股数须按 **12-0'),
+    ("manu/etf_rotation/analyze.py", 25, "BASIS", '收盘价算的样例）。'),
+    ("manu/etf_rotation/analyze.py", 26, "NEUTRAL", '收盘价跌破 ⇒ 不许新开仓'),
+    ("manu/etf_rotation/analyze.py", 27, "MUST", 'T 日收盘信号，T+1 收盘执行'),
+    ("manu/etf_rotation/analyze.py", 28, "MUST", '**执行日（T+1 收盘）**'),
+    # ── 节点日重算（reprice_node_day.py）（15 条口径字面量）
     ("manu/etf_rotation/reprice_node_day.py", 0, "NEUTRAL", '节点日**股数/金额重算**工具（M-S3，2026-11-05 07:1x）。 【定位：只'),
     ("manu/etf_rotation/reprice_node_day.py", 1, "NEUTRAL", '解析某只标的在节点日用的价格，返回 ``(价格, 价格日期, 提示)``。 口径（M-S3 '),
     ("manu/etf_rotation/reprice_node_day.py", 2, "BASIS", '节点日 当天该 ETF **无 bar**（停牌/未上市） ⇒ 沿用最近一根 收盘价'),
@@ -222,9 +226,8 @@ REGISTRY = (
     ("manu/etf_rotation/reprice_node_day.py", 10, "BASIS", '总资产口径：plan=计划件（信号日快照，默认）｜node=节点日价格口径（现金 + Σ持仓'),
     ("manu/etf_rotation/reprice_node_day.py", 11, "BASIS", 'node（节点日价格口径：现金 + Σ持仓×节点日收盘价）'),
     ("manu/etf_rotation/reprice_node_day.py", 12, "MUST", '🔴 **节点日收盘价 ≠ 执行日成交价**：本清单的股数按 **'),
-    ("manu/etf_rotation/reprice_node_day.py", 13, "MUST", '🔴 **节点日收盘价 ≠ 执行日成交价**：本清单的股数按 ** 收盘价**折算，实际在执行'),
-    ("manu/etf_rotation/reprice_node_day.py", 14, "BASIS", '收盘价**折算，实际在执行日 **'),
-    ("manu/etf_rotation/reprice_node_day.py", 15, "MUST", '收盘**成交 ⇒ 成交股数/金额与本表可能不同。'),
+    ("manu/etf_rotation/reprice_node_day.py", 13, "BASIS", '收盘价**折算，实际在执行日 **'),
+    ("manu/etf_rotation/reprice_node_day.py", 14, "MUST", '🔴 **节点日收盘价 ≠ 执行日成交价**：本清单的股数按 ** 收盘价**折算，实际在执行'),
 )
 
 

@@ -78,6 +78,11 @@ _HOLDINGS = pd.DataFrame([
     {"etf_code": "510300", "stock_code": "600003", "weight_pct": 60.0},
     {"etf_code": "510300", "stock_code": "600004", "weight_pct": 40.0},
     {"etf_code": "512000", "stock_code": "600005", "weight_pct": 100.0},
+    # 🔴 2026-12-01（顺延新闸门）：512810（银行）成分与 512800 **只重叠一半**
+    #    ⇒ 重叠度 0.50 < 0.85 ⇒ 它**不会**被「与被否决者高重合」的闸门先拦下
+    #    ⇒ A5 的同族变异负例（关掉同族跳过 ⇒ 顺延必须违反同族约束）**仍然有牙**。
+    {"etf_code": "512810", "stock_code": "600000", "weight_pct": 50.0},
+    {"etf_code": "512810", "stock_code": "600010", "weight_pct": 50.0},
 ])
 
 #: 名称（名称族判定用）
@@ -87,6 +92,8 @@ _NAMES = {
     "512880": "证券ETF国泰",
     "510300": "沪深300ETF",
     "512000": "券商ETF华夏",
+    # 🔴 2026-12-01：512810 银行（同族、但成分与 512800 只重叠一半）
+    "512810": "银行ETF南方",
 }
 
 #: 候选池（合成）
@@ -96,6 +103,12 @@ _CANDIDATES = [
     {"code": "510300", "name": "沪深300ETF", "final_score": 1.7, "theme_id": "510300",
      "selected": True, "above_ma60": True, "entry_ma_ok": True, "broken": False},
     {"code": "512890", "name": "银行ETF华夏", "final_score": 1.5, "theme_id": "银行",
+     "selected": False, "above_ma60": True, "entry_ma_ok": True, "broken": False},
+    # 🔴 2026-12-01（顺延新闸门 · R1/R2）：512810 = **同族**（银行）、最终分为正、
+    #    与被否决的 512800 成分**只重叠 50%**（< 0.85）
+    #    ⇒ A5 的同族变异负例仍然有牙（512890 与 512800 成分**完全**重叠 ⇒ 会被
+    #    新的「与被否决者高重合 ⇒ 排除」闸门先拦下 ⇒ 变异体就没有同族违例可抓了）。
+    {"code": "512810", "name": "银行ETF南方", "final_score": 1.45, "theme_id": "银行",
      "selected": False, "above_ma60": True, "entry_ma_ok": True, "broken": False},
     {"code": "512880", "name": "证券ETF国泰", "final_score": 1.3, "theme_id": "券商",
      "selected": False, "above_ma60": True, "entry_ma_ok": True, "broken": False},
@@ -126,7 +139,7 @@ def _synthetic_prices() -> pd.DataFrame:
     rows: list[dict] = []
     base = _synthetic_prices._base  # type: ignore[attr-defined]
     for code, factor in (("512800", 1.0), ("512890", 1.0), ("512880", 1.0),
-                         ("510300", 1.0), ("512000", 1.0)):
+                         ("510300", 1.0), ("512000", 1.0), ("512810", 1.0)):
         rets = rng.normal(0.0, 0.01, len(dates))
         if code in ("512800", "512890"):
             rets = base

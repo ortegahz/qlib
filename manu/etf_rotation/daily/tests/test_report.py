@@ -82,6 +82,9 @@ def _pipeline_result(live_trade: bool = False, ta_screening=None) -> dict:
     card = {
         "asof": "2026-11-04",
         "execution_date": "2026-11-05",
+        # 🔴 2026-12-01：报告的「可下单」判据改成读卡上 `order_enabled`（fail-closed：
+        #    缺键 ⇒ 不可下单）⇒ 合成卡必须带这个键，否则会误降级成观察卡。
+        "order_enabled": bool(live_trade),
         "execution_lag_days": 1,
         "execution_basis": "信号日 T 收盘出信号 → 执行日 T+1 开盘执行",
         "price_basis_note": "节点日收盘价 ≠ 执行日成交价，实际股数/金额可能不同",

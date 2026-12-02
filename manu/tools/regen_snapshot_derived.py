@@ -20,6 +20,16 @@ sha1 链（``report_md_sha1`` → ``report_content_sha1`` → ``context_sha1``�
    必须与快照里那份**逐字节相等**；不相等 ⇒ 说明「重建的 result 不忠实」
    ⇒ **立即中止，不落任何盘**（宁可不动，也不落一份不可信的交付件）。
 
+🔴 **日历门禁（fail-closed · 2026-12-01 用户拍板 §三 · 铁律）**
+   执行日**只认锁死日历**（``agents_rebalance._resolve_execution_date``：
+   ``DC.NEXT_SIGNAL_DATE`` ⇒ ``DC.NEXT_EXECUTION_DATE``；**其余一律 None**）
+   ⇒ **非信号日没有合法执行日** ⇒ 执行卡**不可下单**；
+   静默防守窗口**真实透传**（``calendar_gate.describe_day``）⇒ 窗口内**严禁买入**。
+   ⇒ ``order_enabled`` 的判据**与生产同源**：
+   ``live_trade AND 有合法执行日 AND 不在静默防守窗口``。
+   🔴 旧口径从**节点日重算产物**里取执行日（＝ 节点日 + 1 交易日，**自造**）
+      ⇒ 非信号日也能产出 ``order_enabled=True`` 的卡（2026-11-30 事故同类）。
+
 用法
 ----
     python manu/tools/regen_snapshot_derived.py --snapshot-dir <快照目录> [--dry-run]
@@ -47,6 +57,10 @@ import daily_config as DC  # noqa: E402
 import snapshot as snap_mod  # noqa: E402
 import report as report_mod  # noqa: E402
 import agents_rebalance as AR  # noqa: E402
+#: 🔴 2026-12-01（用户拍板 §三）：**静默防守窗口**的判据（与 `daily/main.py` 生产链同源）
+#:    ⇒ 同包（`daily/`）直接 import ⇒ 无循环依赖、无路径问题
+#:    ⇒ **失败即 fail-closed**：import 不到 ⇒ 工具起不来（rc ≠ 0）⇒ 不许静默放行。
+import calendar_gate as CG  # noqa: E402
 
 #: 交付面报告里「流水线备注」小节标题（解析旧报告以还原 notes）
 _NOTES_HEADING = "### 流水线备注"
@@ -88,6 +102,79 @@ def _notes_from_report(md_text: str) -> list[str]:
 def _generated_at_from_report(md_text: str) -> str | None:
     match = re.search(r"^- 报告生成时间：(.+)$", md_text, re.M)
     return match.group(1).strip() if match else None
+
+
+# --------------------------------------------------------------- 日历门禁（fail-closed）
+
+
+def _resolve_calendar_gate(*, asof: str, node: dict | None = None,
+                            card: dict | None = None) -> tuple[str | None, bool, str]:
+    """🔴 2026-12-01（用户拍板 §三 · 铁律）：**日历门禁**（执行日 + 静默防守窗口）。
+
+    返回 ``(执行日, 静默防守标记, 说明)``。
+
+    🔴 **执行日只认锁死日历**：``agents_rebalance._resolve_execution_date(asof)``
+       （``DC.NEXT_SIGNAL_DATE`` ⇒ ``DC.NEXT_EXECUTION_DATE``；**其余一律 None**）
+       ⇒ 单一事实源**不在本工具**，本工具只**调用**（不许复制一份实现）。
+    🔴 **不许**从**节点日重算产物**（``node["meta"]["execution_date"]`` ＝ 节点日 + 1 交易日）
+       或**旧执行卡**里取执行日 —— 那是**自造**的日期 ⇒ 非信号日也能凭空造出一张
+       执行卡 ⇒ 与 2026-11-30 实盘批次**同类事故**。
+    🔴 **静默防守窗口必须真实透传**（不许默认 False）⇒ 窗口内严禁任何买入指令。
+    🔴 **失败即 fail-closed**：判据读不到（``agents_rebalance`` / ``calendar_gate``
+       import 不到、日历判不了）⇒ **抛异常中止**（**不许**静默放行 ——
+       静默放行 = 没有执行日也照样产出一张可下单的卡）。
+    """
+    try:
+        exec_date = AR._resolve_execution_date(asof)
+    except Exception as exc:  # pragma: no cover - 判据读不到 ⇒ 中止
+        raise RuntimeError(
+            "🔴 日历门禁 fail-closed：执行日解析失败"
+            f"（{type(exc).__name__}: {exc}）⇒ **中止重生成**"
+            "（不许在没有合法执行日的情况下产出执行卡）") from exc
+    try:
+        silent_defense = bool(CG.describe_day(str(asof))["is_silent_defense"])
+    except Exception as exc:  # pragma: no cover - 判据读不到 ⇒ 中止
+        raise RuntimeError(
+            "🔴 日历门禁 fail-closed：静默防守窗口判定失败"
+            f"（{type(exc).__name__}: {exc}）⇒ **中止重生成**"
+            "（窗口内严禁任何买入指令 ⇒ 不许猜）") from exc
+    #: 🔴 节点产物**自带的**执行日：只作**对照披露**，**不作判据**。
+    node_exec = ((node or {}).get("meta") or {}).get("execution_date")
+    old_card_exec = (card or {}).get("execution_date")
+    note = (f"🔴 日历门禁：asof={asof}｜执行日（只认锁死日历）= {exec_date or '（无 ⇒ 不是锁死信号日）'}"
+            f"｜静默防守窗口={silent_defense}"
+            f"｜节点产物自带执行日={node_exec or '（无）'}"
+            f"｜旧卡执行日={old_card_exec or '（无）'}"
+            "（后两者**只作对照**，**不作判据**）")
+    return exec_date, silent_defense, note
+
+
+def _build_execution_card(*, asof: str, node: dict, plan: dict, account: dict,
+                          old_card: dict | None, live_trade: bool) -> tuple[dict, str]:
+    """🔴 步骤 3（执行卡）的**唯一实现** ⇒ ``main()`` 与守卫测试**共用同一份代码**。
+
+    🔴 为什么要独立成函数：守卫测试必须咬**真代码**（不许在测试里另抄一份
+       「看起来一样」的逻辑 ⇒ 抄的那份和生产分叉了也照样绿）。
+    ⇒ ``order_enabled`` 的判据**与生产同源**（``agents_rebalance.build_execution_card``）：
+       ``live_trade AND 有合法执行日 AND 不在静默防守窗口``。
+
+    返回 ``(执行卡, 门禁说明)``。
+    """
+    exec_date, silent_defense, note = _resolve_calendar_gate(
+        asof=asof, node=node, card=old_card)
+    card = AR.build_execution_card(
+        actions=node.get("actions") or [],
+        account=account,
+        asof=asof,
+        execution_date=exec_date,
+        node_json=node,
+        plan_json=plan,
+        live_trade=bool(live_trade),
+        node_reprice_ok=True,
+        node_reprice_error="",
+        silent_defense=silent_defense,
+    )
+    return card, note
 
 
 # --------------------------------------------------------------- result 重建
@@ -260,19 +347,17 @@ def main(argv: list[str] | None = None) -> int:
     print("▶ 3/4 执行卡（build_execution_card）…")
     plan = _read_json(snap_dir / "final_rebalance_plan.json")
     node = _read_json(snap_dir / f"node_reprice_{stamp}.json")
-    actions = node.get("actions") or []
-    exec_date = (node.get("meta") or {}).get("execution_date") or card.get("execution_date")
-    new_card = AR.build_execution_card(
-        actions=actions,
-        account=account,
-        asof=asof,
-        execution_date=exec_date,
-        node_json=node,
-        plan_json=plan,
+    #: 🔴 2026-12-01（用户拍板 §三 · 铁律）：**执行日只认锁死日历**；**静默防守真实透传**。
+    #:    ⇒ ``order_enabled`` 的判据**与生产同源**（``agents_rebalance.build_execution_card``）：
+    #:       ``live_trade AND 有合法执行日 AND 不在静默防守窗口``。
+    #:    🔴 旧口径（事故同款）：``exec_date = node.meta.execution_date or card.execution_date``
+    #:       ⇒ 节点日重算**自造**执行日（节点日 + 1 交易日）⇒ **非信号日也能产出
+    #:       ``order_enabled=True`` 的卡**（2026-11-30 实盘批次事故同类）。
+    new_card, gate_note = _build_execution_card(
+        asof=asof, node=node, plan=plan, account=account, old_card=card,
         live_trade=bool(manifest.get("live_trade", False)),
-        node_reprice_ok=True,
-        node_reprice_error="",
     )
+    print(gate_note)
     card_path = AR.persist_execution_card(new_card, snap_dir, asof)
     card = _read_json(card_path)
 
@@ -315,7 +400,9 @@ def main(argv: list[str] | None = None) -> int:
               f" | 目标={act.get('target_pct')}% | 动作={act.get('action')}")
     cash = (plan.get("cash_flow") or {})
     print(f"现金预留比例 = {cash.get('cash_reserve_ratio')}")
-    print(f"执行卡订单数 = {len(card.get('orders') or [])}｜挂单禁用 = {card.get('disabled')}")
+    print(f"执行卡订单数 = {len(card.get('orders') or [])}｜挂单禁用 = {card.get('disabled')}"
+          f"｜**可下单 order_enabled = {card.get('order_enabled')}**"
+          f"｜执行日 = {card.get('execution_date') or '（无合法执行日）'}")
     print("✅ 派生层重生成完成（分析层字节未动）")
     return 0
 

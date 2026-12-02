@@ -2021,11 +2021,50 @@ _SKIP_SAME_THEME_ON_SUBSTITUTE = True
 #:    ⇒ 同上，探针用它做变异负例。
 _SKIP_CONFLICT_ON_SUBSTITUTE = True
 
+#: 🔴 2026-12-01（用户拍板 · 顺延及格线）：顺延补位候选的**最终分必须严格大于**本阈值。
+#:    【为什么（11-30 执行卡实测）】TA 否决 515450（E=0.7401）后，规则层为了凑满
+#:    `top_k=5` 的等权席位**一路顺延** ⇒ 最后抓进 **512070 证券保险ETF易方达**，
+#:    而它的**最终分是负的（-0.0937）** ⇒ 等于**买进负分 ETF**。
+#:    ⇒ 口径：顺延候选 `final_score` **必须 > 本阈值**；`None` / 算不出来 / ≤ 阈值
+#:      ⇒ **一律不许买**（fail-closed）⇒ **席位轮空、留现金**（宁缺毋滥）。
+#:    ⚠️ **只作用于「顺延补位」**（规则层直接入选的标的**不受**本闸门约束）。
+#:    ⚠️ **不许**写进 `config.py`（V1 冻结件）⇒ 常量落本文件（与
+#:      `_NEUTRAL_STANCE_EQUITY_CAP` 同款做法）。
+#:    ⚠️ `None` ⇒ 本闸门**停用**（**只给变异反证用**；生产恒为 0.0）。
+_SUBSTITUTE_MIN_FINAL_SCORE = 0.0
+
+#: 🔴 2026-12-01（用户拍板 · 全局黑名单 / 高重合排除）：顺延候选若与**任一被 TA 否决的标的**
+#:    的**成分重叠度 ≥ 本阈值** ⇒ **排除**（不许买）。
+#:    【为什么（11-30 执行卡实测）】TA 明确否决 512890 / 563020（两只红利低波）后，
+#:    顺延逻辑只比对了「不能和消费同主题」⇒ **顺手把 159547 红利低波ETF华夏 补进来**，
+#:    而卡片自己的「高重合预警表」写着 159547 与被否决者的**成分重叠度 96%~98%**
+#:    ⇒ **前门拒掉、后门买进**（否决形同虚设）。
+#:    ⚠️ 口径是**成分重叠度 0.85**（用户原话），**不是**规则层的 `rule_conflict`
+#:      （重叠 ≥ 0.90 或 corr120 ≥ 0.95）⇒ **同族**由「同族替换纪律」单独管，
+#:      本闸门**只管成分重叠度**（不重复实现同族判定）。
+#:    ⚠️ 依赖重合度数据 ⇒ 数据不可得（`overlap_ready=False`）⇒ 沿用既有的
+#:      **「不强行补」**（fail-closed，宁缺毋滥），**不许**放宽。
+#:    ⚠️ `None` ⇒ 本闸门**停用**（**只给变异反证用**；生产恒为 0.85）。
+_SUBSTITUTE_REJECTED_OVERLAP_THRESH = 0.85
+
 #: 🔴 2026-11-11（审计缺陷 A · 席位交互）：TA 合规筛选后的**权益上限**
 #:    = 1 − 现金预留比例（单一事实源 = `config.CASH_RESERVE_RATIO`；**不写死 0.2**）。
 #:    「被否决且在持仓」的那一行**仍占席位**（保留为『维持』）⇒ 若再顺延补位，
 #:    就是**多出一席** ⇒ 权益可能超配 ⇒ 补位前必须过这道闸。
 _EQUITY_CAP = 1.0 - float(C.CASH_RESERVE_RATIO)
+
+
+#: 🔴 2026-12-01（用户拍板 · 目标文档 §二.2）：TA **中性/持有（Hold）** 时的**兜底权益上限**。
+#:    【为什么要有（11-30 实盘批次实测）】
+#:    TA 评级 11-26 = `Underweight`（看空）⇒ 兜底上限 0.35；
+#:    11-30 翻成 `Hold`（中性）⇒ 旧口径判 `not_a_target` ⇒ **不套任何兜底**
+#:    ⇒ 权益上限**从 0.35 直跳 0.80**（22.9% → 78.66%）⇒ 陡峭跳变。
+#:    【口径】中性立场 ⇒ 生效上限 = **48%**（平滑过渡 + 低回撤），
+#:    **不许**回退 `base_cap = 0.80` 的天花板。
+#:    ⚠️ **不许**写进 `config.py`（V1 冻结件）⇒ 常量落本文件（每日链分析层）。
+#:    ⚠️ 中性立场**同时不参与**「宏观避险带」（见 `_apply_macro_derisk_band`）：
+#:    该带的语义 = 「**看空/避险时**把上限压进 25%~35%」⇒ Hold 不是避险。
+_NEUTRAL_STANCE_EQUITY_CAP = 0.48
 
 
 #: 🔴 2026-11-11（Beta 避险落地）：TA 的**权益上限压降建议**在规则层的落地口径。
@@ -2042,6 +2081,9 @@ _TA_CAP_REASONS = (
     # 🔴 2026-11-18（用户目标文档 §三.1）：TA **看空但没给数字上限**
     #    ⇒ 兜底一个保守上限（**不许**当成「无限制」）。
     "bearish_fallback_cap",
+    # 🔴 2026-12-01（用户拍板）：TA **中性/持有（Hold）** 但**没给数字上限**
+    #    ⇒ 兜底一个**中性上限**（48%）⇒ **不许**回退 base_cap=0.80 的陡峭跳变。
+    "neutral_stance_cap",
 )
 
 #: 🔴 2026-11-18（用户目标文档 §三.1）：TA 的**看空口径**关键词。
@@ -2135,26 +2177,32 @@ def _resolve_ta_equity_cap(llm_raw: dict | None) -> dict:
       * ``evidence`` = 原文证据句（可回放；没有就是空串，**不编造**）。
       * ``reason`` ∈ ``_TA_CAP_REASONS``。
     """
-    out: dict = {"pct": None, "evidence": "", "reason": "no_ta_advice"}
+    out: dict = {"pct": None, "evidence": "", "reason": "no_ta_advice",
+                 "stance": "unknown"}
     if not isinstance(llm_raw, dict) or not llm_raw.get("available"):
         return out
+    #: 🔴 2026-12-01（用户拍板 §二.2）：**立场**必须**始终**判定并披露 ——
+    #:    ① 中性/持有 ⇒ 兜底上限 48%（`_stance_fallback_cap`）；
+    #:    ② 中性 ⇒ **不参与**「宏观避险带」（`_apply_macro_derisk_band`）。
+    #:    ⇒ 不许只在「解析不出数字」时才判立场（否则有数字时中性会被带压到 0.35）。
+    out["stance"] = str(_ta_macro_stance(llm_raw).get("stance") or "unknown")
     pt = llm_raw.get("post_trade") or {}
     if not isinstance(pt, dict):
         pt = {}
     raw_pct = pt.get("equity_target_pct")
     if raw_pct is None:
         out["reason"] = "not_a_target"
-        return _bearish_fallback(out, llm_raw)
+        return _stance_fallback_cap(out, llm_raw)
     try:
         pct = float(raw_pct)
     except (TypeError, ValueError):
         out["reason"] = "out_of_range"
-        return _bearish_fallback(out, llm_raw)
+        return _stance_fallback_cap(out, llm_raw)
     # 🔴 2026-11-11（审计缺陷 C）：**输入单位 = 百分点**（36.0 表示 36%）。
     #    小数形式（0.36）**无法与「0.36%」区分** ⇒ 一律判越界（**不许**静默压降 100 倍）。
     if not (0.0 <= pct <= 100.0) or 0.0 < pct < 1.0:
         out["reason"] = "out_of_range"
-        return _bearish_fallback(out, llm_raw)
+        return _stance_fallback_cap(out, llm_raw)
     out["evidence"] = str(pt.get("equity_target_pct_evidence") or "")
     cap = pct / 100.0
     out["pct"] = cap
@@ -2162,34 +2210,60 @@ def _resolve_ta_equity_cap(llm_raw: dict | None) -> dict:
     return out
 
 
-def _bearish_fallback(out: dict, llm_raw: dict) -> dict:
-    """🔴 2026-11-18（用户目标文档 §三.1）：**看空但没数字上限** ⇒ 兜底一个保守上限。
+def _stance_fallback_cap(out: dict, llm_raw: dict) -> dict:
+    """🔴 **立场兜底上限**（TA 解析不出数字上限时，按**立场**给一个保守上限）。
 
-    【为什么必须有】
+    【看空分支（2026-11-18 · 用户目标文档 §三.1 · 逐字保留）】
     V1 臂实测：TA 喊 `Sell`（评级/动作看空）却**没吐出百分比上限**
     ⇒ 旧口径判 `not_a_target` ⇒ `pct=None` ⇒ **完全不压降**
     ⇒ 下游顺延补位把权益从 23.43% 拉到 **70.53%**（与防守初衷完全相反）。
     ⇒ 修法：TA **看空** + **解析不出数字** ⇒ 用**带内上沿**兜底
     （单一事实源 = `config.MACRO_DERISK_EQUITY_CAP_MAX`，默认 0.35 = 35%）。
 
+    【中性分支（🔴 2026-12-01 · 用户拍板 §二.2 · 新增）】
+    11-30 实盘批次实测：TA 评级从 `Underweight` 翻成 `Hold` ⇒ 旧口径**不套任何兜底**
+    ⇒ 权益上限**从 0.35 直跳 0.80**（22.9% → 78.66%）⇒ 陡峭跳变。
+    ⇒ 修法：TA **中性/持有** + **解析不出数字** ⇒ 兜底 **48%**
+    （单一事实源 = `final_rebalance_plan._NEUTRAL_STANCE_EQUITY_CAP`）。
+
     【不套兜底的情形】
-    * **没有** TA 决策（`no_ta_advice`）⇒ 看空与否无从判断 ⇒ **不套**（保持旧行为）；
-    * TA 看多 / 中性 ⇒ **不套**（不许凭关键词压降）；
-    * TA 看空但**给出了**数字 ⇒ 走正常口径（`accepted` / `at_or_above_base_cap`）。
+    * **没有** TA 决策（`no_ta_advice`）⇒ 立场无从判断 ⇒ **不套**（保持旧行为）；
+    * TA 看多 ⇒ **不套**（不许凭关键词压降）；
+    * TA **给出了**数字 ⇒ 走正常口径（`accepted` / `at_or_above_base_cap`）。
     """
     stance = _ta_macro_stance(llm_raw)
-    if stance.get("stance") != "bearish":
+    _st = str(stance.get("stance") or "unknown")
+    #: 🔴 2026-12-01（披露缺陷修复）：**原判定**必须留痕 ＝ 兜底**之前**的 reason
+    #:    （`not_a_target` / `out_of_range`）⇒ **不许**在覆写 `out["reason"]` **之后**
+    #:    再读 `out.get("reason")` 去拼 evidence ⇒ 那会把 reason 读成**刚写进去的**
+    #:    `*_fallback_cap` ⇒ 披露**自指**（「原判定 neutral_stance_cap」）⇒ 审计看不懂
+    #:    「本来判的是什么、为什么改判」⇒ 与 §十四.130「引用逐字核对」相悖。
+    _orig_reason = str(out.get("reason") or "")
+    if _st == "bearish":
+        cap = float(C.MACRO_DERISK_EQUITY_CAP_MAX)
+        out["pct"] = cap
+        out["reason"] = "bearish_fallback_cap"
+        out["evidence"] = (
+            f"TA 看空（{stance.get('evidence') or '决策件评级/动作'}）"
+            f"但**没给出数字权益上限**（原判定 {_orig_reason}）"
+            f" ⇒ 兜底上限 {cap * 100:.0f}%"
+            f"（单一事实源 = config.MACRO_DERISK_EQUITY_CAP_MAX）"
+        )
+        out["stance"] = "bearish"
         return out
-    cap = float(C.MACRO_DERISK_EQUITY_CAP_MAX)
-    out["pct"] = cap
-    out["reason"] = "bearish_fallback_cap"
-    out["evidence"] = (
-        f"TA 看空（{stance.get('evidence') or '决策件评级/动作'}）"
-        f"但**没给出数字权益上限**（原判定 {out.get('reason')}）"
-        f" ⇒ 兜底上限 {cap * 100:.0f}%"
-        f"（单一事实源 = config.MACRO_DERISK_EQUITY_CAP_MAX）"
-    )
-    out["stance"] = "bearish"
+    if _st == "neutral":
+        cap = float(_NEUTRAL_STANCE_EQUITY_CAP)
+        out["pct"] = cap
+        out["reason"] = "neutral_stance_cap"
+        out["evidence"] = (
+            f"TA 中性/持有（{stance.get('evidence') or '决策件评级/动作'}）"
+            f"但**没给出数字权益上限**（原判定 {_orig_reason}）"
+            f" ⇒ 兜底上限 {cap * 100:.0f}%"
+            f"（单一事实源 = final_rebalance_plan._NEUTRAL_STANCE_EQUITY_CAP，"
+            f"用户 2026-12-01 拍板）"
+        )
+        out["stance"] = "neutral"
+        return out
     return out
 
 
@@ -2203,6 +2277,9 @@ _MACRO_BAND_REASONS = (
     "below_band_min_kept", # TA 建议低于带内下沿 ⇒ TA 比带**更严** ⇒ **保留 TA 的值**
     "in_band",             # TA 建议落在带内 ⇒ 原样采纳
     "band_disabled",       # 带开关关掉（仅供审计切回旧口径；生产恒开）
+    # 🔴 2026-12-01（用户拍板 §二.2）：TA **中性/持有** ⇒ **不参与**该带
+    #    （带的语义 = 看空/避险时压降 ⇒ Hold 不是避险）⇒ 按中性兜底上限算。
+    "neutral_stance_kept",
 )
 
 #: 🔴 2026-11-18：带判定的**中文口径**（md 披露用；键 = `_MACRO_BAND_REASONS` 取值）。
@@ -2212,10 +2289,12 @@ _MACRO_BAND_REASON_ZH = {
     "below_band_min_kept": "低于带内下沿 ⇒ TA 更严 ⇒ 保留 TA 的值",
     "in_band": "落在带内 ⇒ 原样采纳",
     "band_disabled": "带开关关闭（仅供审计切回旧口径）",
+    "neutral_stance_kept": "TA 中性/持有 ⇒ 不参与本带（Hold 不是避险）⇒ 按中性兜底上限算",
 }
 
 
-def _apply_macro_derisk_band(ta_pct: float | None, base_cap: float) -> tuple[float, dict]:
+def _apply_macro_derisk_band(ta_pct: float | None, base_cap: float,
+                             *, ta_stance: str = "unknown") -> tuple[float, dict]:
     """🔴 2026-11-18（用户目标文档 §三.2「宏观降仓」）：把宏观避险的**权益上限压进 25%~35% 区间**。
 
     口径（fail-closed、可审计）
@@ -2237,6 +2316,10 @@ def _apply_macro_derisk_band(ta_pct: float | None, base_cap: float) -> tuple[flo
       * applied = 带**是否参与了**本轮上限计算（False ⇒ 上限完全由规则层/TA 决定）；
       * reason  ∈ _MACRO_BAND_REASONS（**与** _TA_CAP_REASONS **分开**，
         不许混用 ⇒ 别的代码读旧枚举不受影响）。
+
+    🔴 2026-12-01（用户拍板 §二.2）：**中性/持有立场**（``ta_stance="neutral"``）
+    ⇒ **不参与**本带 ⇒ 生效上限 = ``min(base_cap, ta_pct, 48%)``
+    ⇒ reason = ``neutral_stance_kept``（其余取值与语义**逐字不变**）。
     """
     band_min = float(C.MACRO_DERISK_EQUITY_CAP_MIN)
     band_max = float(C.MACRO_DERISK_EQUITY_CAP_MAX)
@@ -2249,6 +2332,19 @@ def _apply_macro_derisk_band(ta_pct: float | None, base_cap: float) -> tuple[flo
         "applied": False,
         "reason": "no_ta_advice",
     }
+    #: 🔴 2026-12-01（用户拍板 §二.2）：**中性/持有（Hold）立场** ⇒
+    #:    ① **不参与**本带（本带语义 = 「**看空/避险时**把上限压进 25%~35%」
+    #:       ⇒ Hold 不是避险 ⇒ 拿带去压 48% 会把用户的拍板直接压回 0.35）；
+    #:    ② 生效上限 = min(base_cap, ta_pct, **中性兜底上限 48%**)
+    #:       ⇒ **不许**穿透回 base_cap = 0.80 的陡峭跳变；
+    #:       ⇒ TA 给了**更严**的数字（< 48%）⇒ 仍然保留 TA 的值（只许压降）。
+    if str(ta_stance or "unknown") == "neutral":
+        info["reason"] = "neutral_stance_kept"
+        info["applied"] = False
+        _ceiling = float(_NEUTRAL_STANCE_EQUITY_CAP)
+        if ta_pct is None:
+            return min(base_cap, _ceiling), info
+        return min(base_cap, float(ta_pct), _ceiling), info
     if ta_pct is None:
         return base_cap, info
     ta_pct = float(ta_pct)
@@ -2740,6 +2836,14 @@ def apply_ta_screening(
              报告口径下 `coverage` **恒存在** ⇒ 生产链路上覆盖闸门**始终生效**）。
          - 与「剔除后仍入选的标的集合」**不构成规则层冲突对**
            （重叠 ≥ 0.90 或 120 日相关性 ≥ 0.95 ⇒ 跳过）；
+         - 🔴 2026-12-01（用户拍板 · 顺延及格线）：**最终分必须 > 0**
+           （`_SUBSTITUTE_MIN_FINAL_SCORE`）——`final_score` 为 `None` /
+           **算不出来** / ≤ 0 ⇒ **一律不许买**（fail-closed）
+           ⇒ **席位轮空、留现金**（实测 11-30：512070 最终分 -0.0937 仍被顺延选中）；
+         - 🔴 2026-12-01（用户拍板 · 全局黑名单 / 高重合排除）：与
+           **全部被 TA 否决的标的**（`rejected_codes` 全体，含孤儿维持行对应的
+           被否决代码）的**成分重叠度 < 0.85**（`_SUBSTITUTE_REJECTED_OVERLAP_THRESH`）
+           ⇒ 否则「前门否决 512890/563020、后门买进 159547」（实测 11-30：重叠度 96%~98%）；
          - 与「剔除后仍入选的集合」**不同族**（`theme_id` 相同 ⇒ 跳过），
            **且**与**被否决者**也不同族（否则「否决一只银行 ETF、换来另一只银行 ETF」
            ⇒ 否决形同虚设）；
@@ -2879,6 +2983,68 @@ def apply_ta_screening(
             return (1, 0.0)          # 分数算不出来 ⇒ 排最后
         return (0, -float(v))
 
+    def _sub_score_ok(c: dict) -> tuple[bool, str]:
+        """🔴 2026-12-01（用户拍板 · 顺延及格线 R1）：顺延候选的**最终分必须严格大于**
+        `_SUBSTITUTE_MIN_FINAL_SCORE`（生产 = 0.0 ⇒ **必须 > 0**）。
+
+        - `final_score` **算不出来**（`None` / NaN / 非法值）⇒ **按不及格处理**
+          （fail-closed，不编数字）；
+        - `final_score` ≤ 阈值 ⇒ 不及格（实测 11-30：512070 最终分 -0.0937
+          仍被顺延选中 ⇒ **买进负分 ETF**）；
+        - 阈值 = `None` ⇒ 本闸门**停用**（**只给变异反证用**；生产恒为 0.0）。
+        """
+        if _SUBSTITUTE_MIN_FINAL_SCORE is None:
+            return True, ""
+        v = _f(c.get("final_score"))
+        if v is None:
+            return False, "最终分算不出来 ⇒ 按不及格处理（fail-closed）"
+        if float(v) <= float(_SUBSTITUTE_MIN_FINAL_SCORE):
+            return False, (
+                f"最终分 {float(v):.4f} ≤ 顺延及格线 {float(_SUBSTITUTE_MIN_FINAL_SCORE):.4f}"
+                " ⇒ 不许买（席位轮空、留现金）")
+        return True, ""
+
+    def _sub_rejected_overlap_ok(code: str) -> tuple[bool, str]:
+        """🔴 2026-12-01（用户拍板 · 全局黑名单 / 高重合排除 R2）：顺延候选与
+        **全体被 TA 否决的标的**（`rejected_codes`，含孤儿维持行对应的被否决代码）
+        的**成分重叠度必须 < 阈值**（生产 = 0.85）。
+
+        - 🔴 数据不可得（`overlap_ready=False`）⇒ **不强行补**（fail-closed，
+          沿用既有的「宁缺毋滥」口径，**不许**放宽）；
+        - 阈值 = `None` ⇒ 本闸门**停用**（**只给变异反证用**；生产恒为 0.85）；
+        - 该对**没有记录** ⇒ 重合度按 0 处理（**不编数据**；与既有「冲突对」
+          检查同款口径：查无 ⇒ 不判冲突）。
+        - 🔴 2026-12-01（用户拍板 · R2 fail-closed 补漏）：该对**成分数据缺失**
+          （`overlap.py` 的 `weight_overlap_ready=False` ⇒ 有一方在成分快照里
+          **没有成分行**）⇒ 重合度**根本核验不了**
+          ⇒ 🔴 **老口径会把「查不到」当成「重合度 0」**（`engine.filters._weight_overlap`
+          遇空权重图返回 `0.0`）⇒ `0.0 < 0.85` ⇒ **放行** ⇒ **前门拒掉、后门买进**
+          （真例 11-30：159547 vs 512890/563020 实测 96%~98% 重合）
+          ⇒ 现在**明确拒**（fail-closed ⇒ 不许买），且理由**必须说清是
+          「成分数据缺失、核验不了」**（**不许**写成「重合度 0」）。
+        """
+        if _SUBSTITUTE_REJECTED_OVERLAP_THRESH is None:
+            return True, ""
+        if not overlap_ready:
+            return False, "成分权重数据不可得 ⇒ 无法核验与被否决者的重合度（宁缺毋滥）"
+        for rej in sorted(rejected_codes):
+            #: 🔴 2026-12-01：这一对的**成分数据齐不齐**（缺 ⇒ 重合度**核验不了**
+            #:    ⇒ 必须 fail-closed，**不许**把「查不到」当成「重合度低」）。
+            #:    ⚠️ 键**缺失** ⇒ 视为就绪（老实现 / 合成夹具没有这个标记
+            #:    ⇒ 保持既有行为，不让**别的**调用方（老产物）凭空转红）。
+            if not rejected_overlap_ready.get((code, rej), True):
+                return False, (
+                    f"与被 TA 否决的 {rej} **成分数据缺失**"
+                    "（这只或对方在成分权重快照里没有成分行）"
+                    " ⇒ 重合度**无法核验** ⇒ 按 fail-closed 处理（不许买）")
+            ov = float(rejected_overlap.get((code, rej), 0.0) or 0.0)
+            if ov >= float(_SUBSTITUTE_REJECTED_OVERLAP_THRESH):
+                return False, (
+                    f"与被 TA 否决的 {rej} 成分重叠度 {ov:.0%} ≥ "
+                    f"{float(_SUBSTITUTE_REJECTED_OVERLAP_THRESH):.0%}"
+                    " ⇒ 高重合排除（不许买）")
+        return True, ""
+
     # ---- ① 剔除：被否决的 action 从候选列表里移除（**不是卖出**）----
     kept: list[dict] = []
     dropped: list[dict] = []
@@ -2943,6 +3109,14 @@ def apply_ta_screening(
     all_codes = sorted(set(sel0) | {str(c.get("code") or "").zfill(6) for c in pool}
                        | rejected_codes)
     pair_conflict: dict[tuple[str, str], bool] = {}
+    #: 🔴 2026-12-01（用户拍板 · R2）：顺延候选 vs **被否决者**的**成分重叠度**
+    #:    （`all_codes` 已含 `sel0 ∪ pool ∪ rejected_codes` ⇒ **同一次调用**就有，
+    #:    不必再算一遍）。
+    rejected_overlap: dict[tuple[str, str], float] = {}
+    #: 🔴 2026-12-01（R2 fail-closed 补漏）：每一对的**成分数据是否齐全**
+    #:    （`overlap.py` 的 `weight_overlap_ready`）⇒ 缺 ⇒ 重合度**核验不了**
+    #:    ⇒ 顺延闸门据此 **fail-closed**（不许把「查不到」当成「重合度 0」）。
+    rejected_overlap_ready: dict[tuple[str, str], bool] = {}
     overlap_ready = holdings is not None
     if all_codes:
         try:
@@ -2952,8 +3126,18 @@ def apply_ta_screening(
             ):
                 pair_conflict[(p["a"], p["b"])] = bool(p["rule_conflict"])
                 pair_conflict[(p["b"], p["a"])] = bool(p["rule_conflict"])
+                _ov = _f(p.get("weight_overlap"), 0.0) or 0.0
+                rejected_overlap[(p["a"], p["b"])] = _ov
+                rejected_overlap[(p["b"], p["a"])] = _ov
+                #: 🔴 2026-12-01：成分数据**齐不齐**（缺 ⇒ 重合度**核验不了**）
+                #:    ⚠️ 标记**缺失** ⇒ 视为就绪（老实现 / 合成夹具 ⇒ 行为不变）。
+                _ready = bool(p.get("weight_overlap_ready", True))
+                rejected_overlap_ready[(p["a"], p["b"])] = _ready
+                rejected_overlap_ready[(p["b"], p["a"])] = _ready
         except Exception:  # noqa: BLE001 —— 重合度算不出来 ⇒ 视为不可用（不编结论）
             pair_conflict = {}
+            rejected_overlap = {}
+            rejected_overlap_ready = {}
             overlap_ready = False
 
     substituted: list[dict] = []
@@ -3003,6 +3187,13 @@ def apply_ta_screening(
                 if _why and len(gate_fail) < 6:
                     gate_fail.append(f"{code}（{_why}）")
                 continue
+            # 🔴 2026-12-01（用户拍板 · R1 顺延及格线）：最终分必须 **> 0**
+            #    （算不出来 ⇒ 按不及格处理 ⇒ 席位轮空、留现金）
+            _ok_score, _why_score = _sub_score_ok(c)
+            if not _ok_score:
+                if _why_score and len(gate_fail) < 6:
+                    gate_fail.append(f"{code}（{_why_score}）")
+                continue
             theme = _theme_of(code)
             #: 🔴 2026-11-25（V2 接缝 · 审计修正）：**顺延的「同族跳过」是无条件的** ——
             #:    它是**替换纪律**（「否决一只银行 ETF、换来另一只银行 ETF」⇒ 否决形同虚设），
@@ -3024,6 +3215,15 @@ def apply_ta_screening(
                     continue      # 重合度数据不可得 ⇒ **不强行补**（宁缺毋滥）
                 if any(pair_conflict.get((code, x), False) for x in sel_codes):
                     continue
+            # 🔴 2026-12-01（用户拍板 · R2 全局黑名单 / 高重合排除）：
+            #    与**任一被 TA 否决的标的**的成分重叠度 ≥ 0.85 ⇒ **排除**
+            #    （旧口径只比对 `sel_codes`（已入选集合）⇒ 「前门否决 512890/563020、
+            #    后门买进 159547」的重合漏洞）
+            _ok_rej, _why_rej = _sub_rejected_overlap_ok(code)
+            if not _ok_rej:
+                if _why_rej and len(gate_fail) < 6:
+                    gate_fail.append(f"{code}（{_why_rej}）")
+                continue
             picked = c
             break
         if picked is None:
@@ -3036,9 +3236,14 @@ def apply_ta_screening(
                 _sub_cond = [
                     "原本未入选 / 未破位 / 未被 MA 过滤 / 覆盖达标（coverage "
                     f"≥ {float(C.MIN_E_COVERAGE):.0%}，缺失按不达标）",
+                    f"最终分 > {float(_SUBSTITUTE_MIN_FINAL_SCORE):.0f}"
+                    "（顺延及格线；算不出来按不及格处理 ⇒ 席位轮空、留现金）",
                     "与已入选集合及被否决者均不同族（**替换纪律**："
                     "否则「否决一只银行 ETF、换来另一只银行 ETF」⇒ 否决形同虚设）",
                     "与已入选集合不构成规则层冲突对",
+                    f"与**全部**被 TA 否决标的的成分重叠度 < "
+                    f"{float(_SUBSTITUTE_REJECTED_OVERLAP_THRESH):.0%}"
+                    "（高重合排除：否则「前门否决、后门买进」）",
                 ]
                 if _max_per_theme > 0:
                     _sub_cond.append(f"该族未达生效同族上限（{int(_max_per_theme)}）")
@@ -3403,7 +3608,8 @@ def build_plan(args) -> dict:
     #    25%~35% 区间**（其余现金）⇒ TA=36%/50% ⇒ 0.35；TA=20% ⇒ 保留 0.20（更严）。
     #    ⚠️ **没有** TA 压降建议 ⇒ `_apply_macro_derisk_band` 返回硬上限 ⇒ 产物逐字节不变。
     _effective_cap, _macro_band = _apply_macro_derisk_band(
-        None if _ta_cap["pct"] is None else float(_ta_cap["pct"]), _EQUITY_CAP)
+        None if _ta_cap["pct"] is None else float(_ta_cap["pct"]), _EQUITY_CAP,
+        ta_stance=str(_ta_cap.get("stance") or "unknown"))
     # 🔴 一票否决**只认权威裁决段落**（观点段落没有否决权）——
     #    真实决策件里空头说「暂不买入 515450/515650」、激进派说「清仓512800，
     #    等于放弃…」⇒ 旧实现（扫全文）误伤 3 只
@@ -3487,6 +3693,9 @@ def build_plan(args) -> dict:
                         else round(float(_ta_cap["pct"]) * 100, 2)),
         "evidence": _ta_cap["evidence"],
         "reason": _ta_cap["reason"],
+        #: 🔴 2026-12-01（用户拍板 §二.2）：**披露立场**（审计看得见
+        #:    「为什么生效上限是这个数」：中性 ⇒ 48% 兜底；带是否参与也靠它）。
+        "stance": str(_ta_cap.get("stance") or "unknown"),
         "base_cap": round(_EQUITY_CAP, 6),
         "effective_cap": round(_effective_cap, 6),
         # 🔴 2026-11-18（用户目标文档 §三.2「宏观降仓」）：披露**权益上限带**
@@ -4279,9 +4488,9 @@ def render_markdown(plan: dict) -> str:
         "",
         f"- 生成时间：{meta['generated_at']}",
         f"- 数据基准日（asof）：**{meta['asof']}**",
-        f"- **调仓信号日：{nxt.get('signal_date') or nxt.get('target_date', '未确定')}**"
+        f"- **调仓信号日：{nxt.get('signal_date') or nxt.get('target_date') or '未确定'}**"
         f"（{nxt.get('rule', '')}），距**信号日（asof {meta.get('asof')}）** "
-        f"**{nxt.get('trading_days_until', '?')} 个交易日**"
+        f"**{nxt.get('trading_days_until') if nxt.get('trading_days_until') is not None else '不可得'} 个交易日**"
         f"（该天数**自信号日起算**，不是自本文件生成日起算），"
         f"日历校验={nxt.get('in_calendar_verified')}",
         f"- 🔴 **执行日 = {nxt.get('execution_date') or '算不出来'}**"
@@ -4631,20 +4840,37 @@ def render_markdown(plan: dict) -> str:
             # 🔴 2026-11-18（用户目标文档 §三.1）：`bearish_fallback_cap`
             #    （TA 看空但没给数字 ⇒ 兜底上限）**同样是被采纳的压降**
             #    ⇒ 不许落进下面的「不采纳」分支（那会把口径说反）。
-            if _cap_rec.get("reason") in ("accepted", "bearish_fallback_cap"):
-                # 🔴 兜底回 `config` 常量 ⇒ 老产物（无带字段）渲染时不出现「0.0%~0.0%」。
-                _band_min = float(_cap_rec.get("macro_band_min")
-                                  or C.MACRO_DERISK_EQUITY_CAP_MIN)
-                _band_max = float(_cap_rec.get("macro_band_max")
-                                  or C.MACRO_DERISK_EQUITY_CAP_MAX)
-                _band_reason = str(_cap_rec.get("macro_band_reason") or "")
+            #: 🔴 兜底回 `config` 常量 ⇒ 老产物（无带字段）渲染时不出现「0.0%~0.0%」。
+            _band_min = float(_cap_rec.get("macro_band_min")
+                              or C.MACRO_DERISK_EQUITY_CAP_MIN)
+            _band_max = float(_cap_rec.get("macro_band_max")
+                              or C.MACRO_DERISK_EQUITY_CAP_MAX)
+            _band_reason = str(_cap_rec.get("macro_band_reason") or "")
+            #: 🔴 2026-12-01（披露缺陷修复 · 中性立场）：**中性/持有** ⇒ 本轮生效上限
+            #:    由**中性兜底 48%**（`_NEUTRAL_STANCE_EQUITY_CAP`）约束
+            #:    （`_apply_macro_derisk_band` ⇒ `neutral_stance_kept`
+            #:    ⇒ 生效上限 = min(硬上限, TA 数字, 48%)）
+            #:    ⇒ 「**不采纳 ⇒ 本轮生效上限不变**」这句话对中性立场**永远不成立**
+            #:    （真例 12-01：TA 评级 Hold 且给了 85% ⇒ `_resolve_ta_equity_cap`
+            #:      判 `at_or_above_base_cap` ⇒ 生效上限其实是 48%（3 席 × 16%）
+            #:      ⇒ 卡片却说「上限不变（80%）」⇒ **32pp 自相矛盾**）。
+            _neutral_stance = (
+                str(_cap_rec.get("stance") or "") == "neutral"
+                or _band_reason == "neutral_stance_kept")
+            if _cap_rec.get("reason") in ("accepted", "bearish_fallback_cap",
+                                          "neutral_stance_cap"):
                 _fallback = (_cap_rec.get("reason") == "bearish_fallback_cap")
+                _neutral = (_cap_rec.get("reason") == "neutral_stance_cap")
                 lines += [
                     ("**Beta 避险（TA 看空但未给数字上限 ⇒ 规则层兜底压降）**："
                      if _fallback else
-                     "**Beta 避险（TA 建议压降组合权益上限）**：")
+                     (f"**中性兜底（TA 评级 Hold/中性但未给数字上限 ⇒ 规则层兜底 "
+                      f"{_NEUTRAL_STANCE_EQUITY_CAP * 100:.0f}% 上限，"
+                      "不许穿透回硬上限）**："
+                      if _neutral else
+                      "**Beta 避险（TA 建议压降组合权益上限）**："))
                     + (f"兜底本轮权益上限 **"
-                       if _fallback else "TA 建议本轮权益上限 **")
+                       if (_fallback or _neutral) else "TA 建议本轮权益上限 **")
                     + f"{float(_cap_rec.get('pct') or 0.0) * 100:.1f}%** ⇒ 本轮**生效上限 = "
                     f"{float(_cap_eff or 0.0) * 100:.1f}%**（规则层硬上限 "
                     f"{float(_cap_base or 0.0) * 100:.1f}% = 1 − 现金预留比例；"
@@ -4661,6 +4887,40 @@ def render_markdown(plan: dict) -> str:
                     "本轮生效上限 **"
                     f"{float(_cap_eff or 0.0) * 100:.1f}%**（TA 比带**更严** ⇒ "
                     "**保留 TA 的值**、**绝不抬高**；**没有** TA 压降建议 ⇒ 上限完全不变）。",
+                    "" if not _neutral else
+                    (f"🔴 **中性立场 ⇒ 本轮不参与「宏观避险带」**（该带语义 = 看空/避险时"
+                     f"压降 ⇒ Hold 不是避险）⇒ 生效上限 = min(硬上限, TA 数字, 中性兜底 "
+                     f"{_NEUTRAL_STANCE_EQUITY_CAP * 100:.0f}%)。"),
+                    "",
+                ]
+            elif _neutral_stance:
+                # 🔴 2026-12-01（披露缺陷修复 · 中性立场）：**中性 ⇒ 生效上限由中性兜底
+                #    48% 决定**（不是「不变」）⇒ 必须把**真正生效的上限**写出来，
+                #    并说清「TA 自己的数字没被采纳、中性兜底才是约束」。
+                lines += [
+                    ("**中性兜底（TA 评级 Hold/中性 ⇒ 规则层兜底 "
+                     f"{_NEUTRAL_STANCE_EQUITY_CAP * 100:.0f}% 权益上限，"
+                     "不许穿透回硬上限）**：TA 提到的组合权益 "
+                     f"**{float(_cap_rec.get('pct') or 0.0) * 100:.1f}%** "
+                     "**未被采纳**（中性立场 ⇒ **不参与**「宏观避险带」）"
+                     f" ⇒ 本轮**生效上限 = {float(_cap_eff or 0.0) * 100:.1f}%**"
+                     f"（**中性兜底 {_NEUTRAL_STANCE_EQUITY_CAP * 100:.0f}% 才是约束**；"
+                     f"规则层硬上限 {float(_cap_base or 0.0) * 100:.1f}%"
+                     " = 1 − 现金预留比例；**只许压降、不许抬高**）"
+                     "⇒ 席位目标权重**等比缩放**（系数 "
+                     f"{float(_cap_scale.get('factor') or 1.0):.4f}），差额**留现金**。"),
+                    "",
+                    f"> TA 原文证据：{str(_cap_rec.get('evidence') or '（未记录证据句）')[:200]}",
+                    "",
+                    "**宏观降仓（权益上限带）**：权益上限**带 = "
+                    f"{_band_min * 100:.1f}%~{_band_max * 100:.1f}%** ⇒ "
+                    f"{_MACRO_BAND_REASON_ZH.get(_band_reason, _band_reason)} ⇒ "
+                    "本轮生效上限 **"
+                    f"{float(_cap_eff or 0.0) * 100:.1f}%**"
+                    "（**中性兜底上限才是约束**，**不许**抬回硬上限）。",
+                    f"🔴 **中性立场 ⇒ 本轮不参与「宏观避险带」**（该带语义 = 看空/避险时"
+                     f"压降 ⇒ Hold 不是避险）⇒ 生效上限 = min(硬上限, TA 数字, 中性兜底 "
+                     f"{_NEUTRAL_STANCE_EQUITY_CAP * 100:.0f}%)。",
                     "",
                 ]
             else:

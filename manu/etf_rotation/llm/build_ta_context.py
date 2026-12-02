@@ -324,6 +324,32 @@ def _same_theme_cap_off(rep: dict) -> bool:
         return False
 
 
+def format_next_rebalance_line(nxt_rb: dict) -> str:
+    """把「下一调仓节点」渲染成**不含 None** 的一行说明。
+
+    🔴 2026-12-02（跨年 fail-soft 配套）：日历覆盖不足时 `target_date` /
+    `trading_days_until` 为 **None**（**不许编日期**）⇒ 直接 f-string 会把 `None`
+    渲染进 prompt ⇒ 触发本文件「prompt 不许出现 None」硬守卫 ⇒ 批次在第 4/8 步炸掉。
+    ⇒ 这里**如实说明不可得**（不编日期、不编天数）；守卫本身**保持不变**。
+    """
+    nxt_rb = nxt_rb or {}
+    target_date = nxt_rb.get("target_date")
+    days_until = nxt_rb.get("trading_days_until")
+    if target_date:
+        line = f"下一调仓节点：**{target_date}**"
+        line += (
+            f"（{days_until} 个交易日后）"
+            if days_until is not None
+            else "（距信号日交易日数不可得）"
+        )
+        return line
+    return (
+        f"下一调仓节点：**待定**（{nxt_rb.get('target_month') or '下一自然月'}"
+        f"的交易日历未覆盖 ⇒ 具体日期与交易日数均不可得，**不许编日期**；"
+        f"本次执行日由每日链锁死，不受影响）"
+    )
+
+
 def build(run_root: Path, report_md: Path, backtest_new: Path | None,
           backtest_old: Path | None, backtest_mid: Path | None = None,
           quality: Path | None = None, prices_path: str | None = None,
@@ -370,9 +396,8 @@ def build(run_root: Path, report_md: Path, backtest_new: Path | None,
 
     add("# ETF 轮动 · 调仓决策上下文（量化层结论，供多智能体辩论）")
     add("")
-    add(f"- 信号日 / 基准日：**{rep['meta']['asof']}**；"
-        f"下一调仓节点：**{rep['next_rebalance']['target_date']}**"
-        f"（{rep['next_rebalance']['trading_days_until']} 个交易日后）")
+    _nxt_txt = format_next_rebalance_line(rep.get("next_rebalance") or {})
+    add(f"- 信号日 / 基准日：**{rep['meta']['asof']}**；{_nxt_txt}")
     add(f"- 标的池口径 `pool_mode={rec['pool_mode']}`；调仓频率 = 每 "
         f"{rec['rebalance_every_n_days']} 个交易日一个信号日；执行日 = 信号日 +1 交易日")
     add(f"- 防守模式：{rec['defensive_mode']}；净值刹车：{rec['brake_mode']}；"

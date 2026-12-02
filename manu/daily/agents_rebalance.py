@@ -22,7 +22,10 @@
 【组合构造约束（研究链里没有的硬约束，本模块新增）】
 * 目标资产**等权 5 份**（权益上限 80% ⇒ 每只 16%），单只标的**金额上限 6,000 元**；
 * 买卖数量**向下取整**到 100 股（手）的整数倍；
-* 调仓后**必须保留现金**：生效下限 = 「绝对下限 400 元」与「比例下限（总资产 × 20%）」**取大者**；
+* 调仓后**必须保留现金**：生效下限 = 「绝对下限 400 元」与「比例下限（总资产 × 5% 执行缓冲）」**取大者**
+  （🔴 2026-11-27 用户拍板：**20% 硬性现金底线已移除** —— 它与「规则层权益上限 80%」
+    是同一条约束的两次表达（重复约束）⇒ 下限只承担**工程容错**：整手凑整 + T+1 尾盘跳空；
+    **风控职责仍归规则层权益上限**（`config.CASH_RESERVE_RATIO` ⇒ `_EQUITY_CAP`，本链不碰））；
 * **货基碎屑过滤**：场内货基（511880/511990 单价约 100 元/份，一手需 10,000 元）
   超出单标的 6,000 元限额 ⇒ **严禁下单**，自动归入可用现金躺平。
 
@@ -52,8 +55,10 @@ if str(_HERE) not in sys.path:
 
 import account_state  # noqa: E402
 import daily_config as DC  # noqa: E402
+import nav_state as nav_mod  # noqa: E402
 import snapshot as snap_mod  # noqa: E402
 import run_paths  # noqa: E402
+import v2_frozen_params as V2FP  # noqa: E402
 
 #: 研究链根目录（``manu/etf_rotation``）—— 导入研究链模块时按**绝对路径**加载
 _RESEARCH_ROOT = Path(__file__).resolve().parents[1]
@@ -518,6 +523,144 @@ def _scores_max_date(scores_path: Path) -> str | None:
     return pd.Timestamp(dates.max()).date().isoformat()
 
 
+#: 🔴 **分数版本旁挂文件**名（V2/V3 标签的**权威落点**）。
+#:    🔴 **绝不许改** ``stock_scores.fingerprint.json``
+#:       （它被 V1 md5 基线锁死 ⇒ 不能加字段）
+#:       ⇒ 版本标签**另起文件**落（不覆盖、不改写指纹）。
+SCORES_VERSION_NAME = "stock_scores.version.json"
+
+#: 🔴 **分数指纹旁挂文件**名（与 ``qlib_scores.py`` 写出的同名）。
+#:   单一事实源在 ``qlib_scores.py::SCORES_FINGERPRINT_NAME``（两边必须同名，
+#:   否则守卫会因为「读不到指纹」而永远判定为「不可增量」⇒ 白跑全量）。
+SCORES_FINGERPRINT_NAME = "stock_scores.fingerprint.json"
+
+
+def write_scores_version(
+    snapshot_dir: str | Path,
+    *,
+    model_version: str | None = None,
+    scores_file: str = "stock_scores.csv",
+    notes: list[str] | None = None,
+    now: datetime | None = None,
+) -> Path:
+    """在快照目录里**补写** ``stock_scores.version.json``（**只读指纹 · 幂等**）。
+
+    🔴 为什么另起文件：``stock_scores.fingerprint.json`` 被 **V1 md5 基线锁死**
+       （``qlib_scores.py`` 不许动）⇒ 版本标签只能**旁挂**，**不覆盖、不改写**指纹。
+
+    🔴 幂等口径（**行为确定**）：
+    * 已存在且标签**一致** ⇒ **不重写**（连 ``written_at`` 都不刷新）；
+    * 已存在且标签**不一致** ⇒ **保留首次**（不覆盖历史标签）
+      ＋ 在 ``notes`` 里**显式披露**（不静默、不覆盖）。
+    """
+    import hashlib
+
+    out_dir = Path(snapshot_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    version = str(model_version or DC.MODEL_VERSION)
+    target = out_dir / SCORES_VERSION_NAME
+    if target.is_file():
+        try:
+            existing = json.loads(target.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 —— 坏标签文件 ⇒ 当作「没有标签」
+            existing = {}
+        if str(existing.get("model_version") or "") == version:
+            return target
+        if notes is not None:
+            notes.append(
+                f"🔴 快照内已有版本标签 {existing.get('model_version')!r}，"
+                f"本轮口径是 {version!r} ⇒ **保留首次标签**（不覆盖历史）"
+            )
+        return target
+    fingerprint = out_dir / SCORES_FINGERPRINT_NAME
+    source_md5 = None
+    if fingerprint.is_file():
+        source_md5 = hashlib.md5(fingerprint.read_bytes()).hexdigest()
+    payload = {
+        "model_version": version,
+        "scores_file": scores_file,
+        "source_fingerprint_md5": source_md5,
+        "written_at": (now or datetime.now().astimezone()).isoformat(timespec="seconds"),
+    }
+    target.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
+    )
+    if notes is not None:
+        notes.append(
+            f"ℹ️ 分数版本标签已写入：{target}（model_version={version}）"
+        )
+    return target
+
+
+def _resolve_model_version(model_version: str | None, snapshot_dir: str | Path) -> str:
+    """解析本轮**打分模型版本标签**（显式值 → 快照 manifest → 缺省值）。
+
+    🔴 回落口径：**显式传入** → **快照 manifest** → ``daily_config.MODEL_VERSION``
+       （缺省 = "V2"）。
+    🔴 老快照（manifest 没这个键）⇒ 一律按**现役口径**读（不得炸）。
+    """
+    if model_version:
+        return str(model_version)
+    version = snap_mod.manifest_model_version(Path(snapshot_dir), default=None)
+    if version:
+        return str(version)
+    return str(DC.MODEL_VERSION)
+
+
+def _scores_fingerprint(scores_path: Path) -> dict | None:
+    """读个股分数的**模型指纹**（旁挂文件）⇒ 读不到返回 ``None``。"""
+    fp = Path(scores_path).parent / SCORES_FINGERPRINT_NAME
+    if not fp.is_file():
+        return None
+    try:
+        return json.loads(fp.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 —— 指纹坏掉 = 读不到 = 不可增量
+        return None
+
+
+def _current_model_fingerprint() -> dict | None:
+    """问 S 层脚本要「**当前**生产模型的指纹」（单一事实源 = 它的默认模型目录）。
+
+    🔴 不许在本文件另写一份生产模型路径常量（两处漂移 = 守卫失信）：
+    ⇒ 直接问 ``qlib_scores.py --print-prod-fingerprint``。
+    """
+    try:
+        out = _run_cmd(
+            [
+                DC.QL_PY,
+                str(_RESEARCH_ROOT / "qlib_scores.py"),
+                "--print-prod-fingerprint",
+            ],
+            step=STEP_SCORES,
+        )
+    except Exception as exc:  # noqa: BLE001 —— 问不到 ⇒ 判定为「不可增量」
+        print(f"[WARN] 读不到当前生产模型指纹：{type(exc).__name__}: {exc}")
+        return None
+    for line in reversed((out or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+    return None
+
+
+def _fingerprint_matches(base_fp: dict | None, cur_fp: dict | None) -> bool:
+    """底座指纹与当前模型指纹**是不是同一套**。
+
+    🔴 读不到任一侧 ⇒ **判为不匹配**（fail-closed）：宁可多跑一次全量，
+    也不许把两套模型的分数拼进一份文件。
+    """
+    if not base_fp or not cur_fp:
+        return False
+    return (
+        base_fp.get("model_md5") == cur_fp.get("model_md5")
+        and base_fp.get("fit_start") == cur_fp.get("fit_start")
+        and base_fp.get("fit_end") == cur_fp.get("fit_end")
+    )
+
+
 def _read_calendar(policy: Any, cal_path: Path) -> tuple[list[Any], str | None] | None:
     """读 qlib 交易日历；读不到 / 解析不出 ⇒ 返回 ``None``（由调用方换下一个候选）。"""
     try:
@@ -682,7 +825,8 @@ def _export_stock_prices(analysis_asof: str, notes: list[str],
 
 
 def _refresh_scores(*, scores_path: Path, notes: list[str],
-                    end_date: str | None = None) -> None:
+                    end_date: str | None = None,
+                    model_version: str | None = None) -> None:
     """重跑 S 层（**阶段 2**：全市场个股 Alpha 推断）⇒ **只写快照目录**。
 
     🔴 ``qlib_scores.py`` 的落盘是 ``scores.to_csv(out_dir/"stock_scores.csv")``
@@ -694,6 +838,12 @@ def _refresh_scores(*, scores_path: Path, notes: list[str],
 
     🔴 **canonical 永不被写**：本函数只**读** canonical（算 md5 前后对照做证据），
        只写 ``scores_path``（本轮快照内）。
+
+    🔴 **模型一致守卫（2026-11-19 新增）**：底座分数是**哪套权重**算出来的？
+       换了 S 层权重 ⇒ 归一化统计量变了 ⇒ **全部分数都变了**
+       ⇒ 拿旧权重的底座增量拼接 = **一份分数里混两套模型** ⇒ 静默劣化。
+       ⇒ 指纹（``stock_scores.fingerprint.json``）对不上 ⇒ **整段重算**，
+       且**旧底座不并入**（直接丢弃）；指纹读不到 ⇒ 一律判「不可增量」（fail-closed）。
     """
     import hashlib
 
@@ -705,12 +855,28 @@ def _refresh_scores(*, scores_path: Path, notes: list[str],
         hashlib.md5(canonical.read_bytes()).hexdigest() if canonical.is_file() else None
     )
 
+    # 🔴 **模型一致守卫**（2026-11-19 新增）：底座分数是**哪套权重**算出来的？
+    #   换了 S 层权重 ⇒ 归一化统计量变了 ⇒ **全部分数都变了**
+    #   ⇒ 拿旧权重的底座做增量拼接 = 一份分数里混着两套模型 ⇒ 静默劣化。
+    #   ⇒ 指纹对不上 ⇒ **整段作废、必须全量重算**（不许增量拼接）。
+    base_fp = _scores_fingerprint(scores_path) if scores_path.exists() else None
+    cur_fp = _current_model_fingerprint()
+    same_model = _fingerprint_matches(base_fp, cur_fp)
     start = _scores_max_date(scores_path) if scores_path.exists() else None
+    if not same_model:
+        start = None
+        notes.append(
+            "🔴 **S 层权重已换 ⇒ 底座分数整段作废、必须全量重算**"
+            f"（底座指纹 = {json.dumps(base_fp, ensure_ascii=False) if base_fp else '**缺失**'}；"
+            f"当前模型指纹 = {json.dumps(cur_fp, ensure_ascii=False) if cur_fp else '**读不到**'}）"
+            " ⇒ **不许**把两套模型的分数拼进一份文件"
+        )
     print("[WARN] 🔴 即将重跑 S 层：这一步约 27 分钟，属**重活**（铁律一：需用户当轮授权）。")
     notes.append(
         "🔴 **已重跑 S 层**（阶段 2，约 27 分钟的重活）：跑在临时目录 → "
-        "以**快照内底座**增量重算 → 合并落**本快照**"
-        "（🔴 **canonical `stock_scores.csv` 零改动**）"
+        + ("以**同源底座**增量重算 → 合并落**本快照**" if same_model
+           else "**全量重算**（底座整段作废）→ 落**本快照**")
+        + "（🔴 **canonical `stock_scores.csv` 零改动**）"
         + (f"；打分截止日 = {end_date}" if end_date else "")
         + (f"；底座最新打分日 = {start}" if start else "；**无底座 ⇒ 全量重算**")
     )
@@ -744,14 +910,27 @@ def _refresh_scores(*, scores_path: Path, notes: list[str],
         notes.append(f"ℹ️ 快照内底座分数已备份到 {backup}")
     old = (
         pd.read_csv(scores_path, dtype={"instrument": str})
-        if scores_path.exists() else None
+        if scores_path.exists() and same_model else None
     )
+    if scores_path.exists() and not same_model:
+        notes.append(
+            "🔴 底座分数**不并入**本次结果（它是**另一套权重**算出来的 ⇒ 整段丢弃）"
+        )
     new = pd.read_csv(produced, dtype={"instrument": str})
     merged = pd.concat([old, new], ignore_index=True) if old is not None else new
     merged["date"] = pd.to_datetime(merged["date"])
     merged = merged.drop_duplicates(subset=["date", "instrument"], keep="last")
     merged = merged.sort_values(["date", "instrument"]).reset_index(drop=True)
     merged.to_csv(scores_path, index=False)
+    # 🔴 **指纹旁挂文件**跟着走（否则下一轮读不到指纹 ⇒ 守卫会永远判「不可增量」）
+    produced_fp = tmp_dir / SCORES_FINGERPRINT_NAME
+    if produced_fp.is_file():
+        shutil.copy2(produced_fp, scores_path.parent / SCORES_FINGERPRINT_NAME)
+        notes.append(f"ℹ️ 分数指纹已写入：{scores_path.parent / SCORES_FINGERPRINT_NAME}")
+    # 🔴 2026-11-26：**版本标签**跟着分数走
+    #    ⇒ 快照目录里的 ``stock_scores.version.json`` 标着「这份分数是哪一版算的」。
+    #    🔴 不动指纹文件（它被 V1 md5 基线锁死）。
+    write_scores_version(scores_path.parent, model_version=model_version, notes=notes)
     shutil.rmtree(tmp_dir, ignore_errors=True)
     new_max = _scores_max_date(scores_path)
     after_canonical = (
@@ -836,6 +1015,60 @@ def _smoothing_args() -> list[str]:
         "--smoothing-alpha", str(getattr(cfg, "SMOOTHING_ALPHA", 0.20)),  # 🔴 文档口径 0.20
         "--smoothing-history-days", str(getattr(cfg, "SMOOTHING_HISTORY_SPAN_DAYS", 30)),
     ]
+
+def _load_v2_frozen_params():
+    """🔴 读 V2 冻结件（**fail-closed**）⇒ 每日链 ETF 层参数的**唯一来源**。
+
+    🔴 **为什么必须 fail-closed**：接缝开着却读不到冻结件时若静默回落 V1 常量，
+       等于「V2 的冠军参数又没进每日链」而且**不会报错** ⇒ 老坑复发且无痕。
+    ⇒ 读不到 / 口径不符 ⇒ **抛异常中止**（宁可不产出，不许产出错口径的交付件）。
+    """
+    if not DC.V2_FROZEN_PARAMS_ENABLED:
+        return None
+    return V2FP.load_frozen_params(
+        DC.V2_FROZEN_PARAMS_FILE, required=DC.V2_FROZEN_PARAMS_REQUIRED
+    )
+
+
+def _etf_layer_args() -> tuple[list[str], dict]:
+    """🔴 ETF 层参数（**分析链 ``analyze.py`` 与规则链 ``recommend.py`` 同一组**）。
+
+    🔴 **接缝开着** ⇒ 参数来自 **V2 冻结件**（``frozen_params_wf.json``）：
+    纯 E（alpha=1.0 / momentum=0.0）、**关掉** V1 的 E 层 EWMA（``--no-smoothing``）、
+    **关掉** V1 的 MA60 入场/退出闸门（``--entry-ma-window 0 / --exit-ma-window 0``）、
+    ``top_k`` / ``hold_buffer`` / 同族上限全按冻结件。
+    🔴 **接缝关着** ⇒ 回落 V1 老口径（平滑参数取研究链 config，MA 取 ``daily_config``）。
+
+    🔴 **两链必须逐字相同**：少传一条 ⇒ 分析链与规则层分叉 ⇒ 交付件与规则选出不同的票
+    （历史上真出过「规则层 11-03 无平滑 vs 交付层 11-05 有平滑」的分叉）。
+    """
+    fp = _load_v2_frozen_params()
+    if fp is None:
+        cfg = _research_config()
+        args = _smoothing_args() + [
+            "--entry-ma-window", str(DC.ENTRY_MA_WINDOW),
+            "--exit-ma-window", str(DC.EXIT_MA_WINDOW),
+        ]
+        return args, {
+            "seam": "🔴 **关闭**（回落 V1 老配置：E 层 EWMA + MA60 闸门）",
+            "enabled": False,
+        }
+
+    # ---- 口径守卫（fail-closed）----
+    cfg = _research_config()
+    deployed = int(getattr(cfg, "DEPLOYED_REBALANCE_EVERY_N_DAYS", 0) or 0)
+    if deployed and deployed != int(fp.rebalance_every_n_days):
+        raise V2FP.V2FrozenParamsError(
+            f"🔴 V2 冻结件 cadence = {fp.rebalance_every_n_days}，"
+            f"每日链部署节奏 = {deployed} ⇒ 两链口径不一致 ⇒ 拒绝跑"
+        )
+    account_positions = int(getattr(DC, "TARGET_POSITIONS", 0) or 0)
+    if account_positions and account_positions != int(fp.top_k):
+        raise V2FP.V2FrozenParamsError(
+            f"🔴 V2 冻结件 top_k = {fp.top_k}，每日链账户目标持仓数 = {account_positions}"
+            " ⇒ 两链口径不一致 ⇒ 拒绝跑"
+        )
+    return fp.etf_layer_args(), fp.disclosure()
 
 
 def _sha1_of_file(path: Path) -> str:
@@ -937,9 +1170,52 @@ def _carry_context_trio(src_snap: Path, dst_snap: Path, cur_context: Path,
     )
 
 
+def _brake_args(nav: float | None, nav_peak: float | None) -> list[str]:
+    """🔴 2026-11-18：**急跌刹车**参数（``--nav`` / ``--nav-peak``）。
+
+    🔴 事故背景（审计缺陷 ``no_drawdown_brake`` · high 级）：
+      研究链的组合级回撤刹车是实现了的（``analyze.py`` / ``recommend.py`` 收
+      ``--nav`` / ``--nav-peak`` ⇒ ``engine/portfolio.py`` 的 ``brake_mode``
+      ⇒ 整个组合切防守资产），但**每日链从不传** ⇒ ``nav_state`` 恒为 ``None``
+      ⇒ 刹车**永远不触发** ⇒ 「急跌无刹车」。
+
+    ⇒ 这里把每日链算出的**账户净值 / 历史峰值**传下去。
+      算不出来（净值不可得）⇒ **不传**（保持原行为，绝不编数字）。
+    """
+    if nav is None or nav_peak is None:
+        return []
+    return ["--nav", f"{float(nav):.6f}", "--nav-peak", f"{float(nav_peak):.6f}"]
+
+
+def _resolve_rules_etf_args(etf_args: list[str] | None) -> list[str]:
+    """规则层（``recommend.py``）的 ETF 层参数：**接缝开着时必须显式传入**。
+
+    🔴 2026-11-18（续三）：旧写法 ``etf_args if etf_args is not None else <V1 老参数>``
+       ⇒ 任何**漏传** ``etf_args`` 的调用点都会**静默**回落 V1 老参数
+       （E 层 EWMA + MA60 闸门）⇒ **分析链用 V2 参数、规则层用 V1 参数**
+       ⇒ 两链分叉（历史上真出过「规则层 11-03 无平滑 vs 交付层 11-05 有平滑」）。
+       ⇒ **接缝开着 + 没传参 ⇒ 直接抛异常**（fail-closed，不许静默回落）。
+
+    🔴 接缝**关着**时仍允许回落 V1 老配置（那是**明确**的老口径，不是漏传）。
+    """
+    if etf_args is not None:
+        return list(etf_args)
+    if bool(getattr(DC, "V2_FROZEN_PARAMS_ENABLED", False)):
+        raise V2FP.V2FrozenParamsError(
+            "🔴 V2 冻结件接缝**已开启** ⇒ 规则层 ETF 层参数必须由 `_etf_layer_args()` 提供"
+            "（漏传 ⇒ 分析链用 V2 参数、规则层回落 V1 参数 ⇒ 两链分叉）⇒ 拒绝跑"
+        )
+    return _smoothing_args() + [
+        "--entry-ma-window", str(DC.ENTRY_MA_WINDOW),
+        "--exit-ma-window", str(DC.EXIT_MA_WINDOW),
+    ]
+
+
 def _run_rules_layer(run_path: Path, notes: list[str], *, analysis_asof: str,
                      scores_path: Path, prices_path: Path, universe_path: Path,
-                     holdings_arg: str = "") -> Path | None:
+                     holdings_arg: str = "",
+                     nav: float | None = None, nav_peak: float | None = None,
+                     etf_args: list[str] | None = None) -> Path | None:
     """**阶段 3b · 规则层**：``recommend.py`` 在**本快照目录内**现跑。
 
     🔴 为什么不再「从研究链产物根只读复制」：复制来的是**另一次跑**的产物
@@ -957,9 +1233,7 @@ def _run_rules_layer(run_path: Path, notes: list[str], *, analysis_asof: str,
         "--holdings-csv", str(DC.ETF_HOLDINGS_CSV),
         "--out-dir", str(run_path),
         "--pool-mode", "e_covered",
-        "--entry-ma-window", str(DC.ENTRY_MA_WINDOW),
-        "--exit-ma-window", str(DC.EXIT_MA_WINDOW),
-    ] + _smoothing_args()
+    ] + _resolve_rules_etf_args(etf_args) + _brake_args(nav, nav_peak)
     if holdings_arg:
         cmd += ["--holdings", holdings_arg]
     _run_cmd(cmd, step=STEP_RULES)
@@ -982,7 +1256,8 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
                  calendar_path: str | Path | None = None, preflight_only: bool = False,
                  skip_llm: bool = False, llm_timeout: float | None = None,
                  reasoning_effort: str = "", refresh_scores: bool = True,
-                 live_trade: bool = False) -> dict:
+                 live_trade: bool = False,
+                 silent_defense: bool = False) -> dict:
     """**统一流水线**：六阶段全流程 → 落一个**不可变快照** → 确定性执行卡片。
 
     参数
@@ -995,6 +1270,10 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
         执行卡**挂单禁用**、**不发信**、节点日重算失败**可降级**（只披露）；
         ``True`` ⇒ 实盘态：执行卡可下单、允许发信、节点日重算失败**整轮崩**
         （fail-closed：拿不到节点日价就不许出节点日清单）。
+    silent_defense:
+        🔴 2026-12-01（用户拍板 §三 · 铁律）：**静默防守窗口**标记（由
+        ``daily/main.py`` 的 ``calendar_gate.describe_day(asof)`` 给出）
+        ⇒ **窗口内严禁任何买入指令** ⇒ 执行卡强制降级为观察卡（挂单禁用）。
     preflight_only:
         **前置判定**模式：不取数、不写产物、不调 LLM（只算「能不能跑」）。
 
@@ -1029,8 +1308,12 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
     # ---- 快照（本轮唯一产物根）--------------------------------------------
     if snapshot is None:
         snapshot = snap_mod.create_snapshot(
-            DC.SNAPSHOT_ROOT, asof=signal_date, live_trade=live_trade)
+            DC.SNAPSHOT_ROOT, asof=signal_date, live_trade=live_trade,
+            model_version=DC.MODEL_VERSION)
     run_path = Path(snapshot.path)
+    # 🔴 2026-11-26：本轮**打分模型版本标签**（"V2" 现役 / "V3" 研发）
+    #    ⇒ 从**快照对象**上取（与 manifest / 报告口径表 / 执行卡**同一个值**）。
+    model_version = str(getattr(snapshot, "model_version", None) or DC.MODEL_VERSION)
     # 🔴 2026-11-09（独立审计 P1-6）：原先这几处写死「daily_config 里的默认快照根常量」
     #    ⇒ CLI 的 ``--snapshot-root PATH`` 被**忽略** ⇒ 自定义根下
     #    「底座链」断裂（退回 canonical 一次性种子）、``--skip-llm`` 复用不到上一轮决策。
@@ -1048,7 +1331,7 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
     node_json = run_path / f"node_reprice_{signal_date.replace('-', '')}.json"
     decision_json = run_path / "tradingagents_decision.json"
     decision_md = run_path / "tradingagents_decision.md"
-    execution_date = DC.NEXT_EXECUTION_DATE if signal_date == DC.NEXT_SIGNAL_DATE else None
+    execution_date = _resolve_execution_date(signal_date)
     llm_timeout = _resolve_llm_timeout(llm_timeout)
     llm_env_overrides: dict[str, str] = {}
     if reasoning_effort:
@@ -1138,6 +1421,7 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
         asof=signal_date, prices_csv=prices_csv, account=account_summary, notes=notes)
 
     # ---- 阶段 2：S 层（底座链式 ⇒ 增量重算 ⇒ 只落快照）---------------------
+    refreshed = bool(refresh_scores)
     if not scores_path.exists():
         base_path, base_note = snap_mod.resolve_scores_base(
             snap_root, DC.STOCK_SCORES_CSV, exclude=run_path, asof=signal_date)
@@ -1148,9 +1432,42 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
             notes.append(
                 f"✅ S 层底座已**只读拷贝**进本快照：{scores_path}（源文件零改动）"
             )
-    refreshed = bool(refresh_scores)
+            # 🔴 **指纹必须一起拷**（否则守卫读不到底座指纹 ⇒ 判「不可增量」
+            #    ⇒ 每轮都白跑一次全量打分；更糟：万一指纹判成「一致」就是错的口径）
+            base_fp_src = base_path.parent / SCORES_FINGERPRINT_NAME
+            if base_fp_src.is_file():
+                shutil.copy2(base_fp_src, scores_path.parent / SCORES_FINGERPRINT_NAME)
+                notes.append(
+                    f"ℹ️ 底座**模型指纹**已一并拷贝：{scores_path.parent / SCORES_FINGERPRINT_NAME}"
+                )
+            else:
+                notes.append(
+                    "⚠️ 底座**没有模型指纹**旁挂文件（老底座）⇒ 本轮会**整段重算**"
+                    "（指纹对不上 ⇒ 不许把两套模型的分数拼在一起）"
+                )
+            # 🔴 2026-11-26：**版本标签**跟着分数走（底座是上一份快照的分数 ⇒ 标签也是那一份的）
+            base_version_src = base_path.parent / SCORES_VERSION_NAME
+            base_version = None
+            if base_version_src.is_file():
+                try:
+                    raw_version = json.loads(base_version_src.read_text(encoding="utf-8"))
+                    base_version = str(raw_version.get("model_version") or "")
+                except Exception:  # noqa: BLE001 —— 坏标签文件 ⇒ 当作「没有标签」
+                    base_version = None
+            if base_version and base_version != model_version and not refreshed:
+                # 🔴 本轮**不重跑 S 层** ⇒ 分数仍是底座那一版
+                #    ⇒ 标签**跟着底座走**（不覆盖、不写成本轮口径）。
+                shutil.copy2(base_version_src, scores_path.parent / SCORES_VERSION_NAME)
+                notes.append(
+                    f"ℹ️ 底座**版本标签**已一并拷贝：{scores_path.parent / SCORES_VERSION_NAME}"
+                    f"（model_version={base_version}；🔴 与本轮 {model_version} 不同"
+                    " ⇒ 本轮**未重跑 S 层** ⇒ 分数仍是底座那一版）"
+                )
+            else:
+                write_scores_version(scores_path.parent, model_version=model_version, notes=notes)
     if refreshed:
-        _refresh_scores(scores_path=scores_path, notes=notes, end_date=signal_date)
+        _refresh_scores(scores_path=scores_path, notes=notes, end_date=signal_date,
+                         model_version=model_version)
 
     analysis = _resolve_analysis_asof(
         signal_date=signal_date, scores_path=scores_path, calendar_path=calendar_path)
@@ -1165,7 +1482,51 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
     # ---- 2b. export_qlib_prices.py（个股日线，供 analyze.py 的多日 RankIC）----
     stock_prices_path = _export_stock_prices(analysis_asof, notes, out_dir=run_path)
 
+    # ---- 2c. 急跌刹车：净值 / 峰值（**日频防守**的唯一事实源）--------------
+    # 🔴 2026-11-18：账户净值按 asof 收盘价重估 ⇒ 跨日持久化 ⇒ 峰值是真峰值。
+    #    算不出来 ⇒ 不传 --nav/--nav-peak（保持原行为，不编数字）。
+    nav_info = nav_mod.prepare_daily_nav(
+        asof=str(analysis_asof),
+        account=account_state.account_summary(),
+        prices_csv=Path(prices_path),
+        notes=notes,
+    )
+    try:
+        (run_path / "nav_state.json").write_text(
+            json.dumps(nav_info, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    _nav = nav_info.get("nav")
+    _nav_peak = nav_info.get("peak")
+
     # ---- 3. analyze.py（阶段 3：E=W×S 穿透 + MA20/MA60 过滤）----
+    # 🔴 2026-11-18：ETF 层参数走 **V2 冻结件接缝**（分析链 / 规则层**同一组**）。
+    etf_args, seam_disclosure = _etf_layer_args()
+    try:
+        (run_path / "v2_frozen_params.json").write_text(
+            json.dumps(seam_disclosure, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    if seam_disclosure.get("enabled", False):
+        notes.append(
+            "🔴 **V2 冻结件接缝已接通**：ETF 层参数来自 "
+            f"`{seam_disclosure.get('source')}`（md5 {str(seam_disclosure.get('source_md5'))[:12]}…"
+            f"｜冠军臂 {seam_disclosure.get('winner_arm')}）"
+            f"｜alpha={seam_disclosure.get('params', {}).get('alpha_weight')}"
+            f" / momentum={seam_disclosure.get('params', {}).get('momentum_weight')}"
+            f"｜平滑臂 {seam_disclosure.get('params', {}).get('smoothing_arm')}"
+            f"（平滑{'开' if seam_disclosure.get('params', {}).get('smoothing_enabled') else '关'}）"
+            f"｜MA 入/出 {seam_disclosure.get('params', {}).get('entry_ma_window')}"
+            f"/{seam_disclosure.get('params', {}).get('exit_ma_window')}"
+            f"｜top_k={seam_disclosure.get('params', {}).get('top_k')}"
+            f"｜hold_buffer={seam_disclosure.get('params', {}).get('hold_buffer')}"
+            f"｜同族上限={'关' if not seam_disclosure.get('params', {}).get('allow_theme_cap') else '开'}"
+        )
+    else:
+        notes.append(
+            "🔴 **V2 冻结件接缝未启用** ⇒ ETF 层仍用 V1 老配置"
+            "（E 层 EWMA + MA60 闸门）⇒ 与 V2 五折冠军口径**不一致**"
+        )
     _run_cmd([
         DC.QL_PY, str(_RESEARCH_ROOT / "analyze.py"),
         "--asof", analysis_asof,
@@ -1179,7 +1540,7 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
         # 🔴 2026-11-11（缺陷 C）：顺延池必须是**完整候选池** ⇒ 不能用默认的 Top-15
         "--top-n", str(_analyze_top_n()),
     ] + (["--stock-prices", str(stock_prices_path)] if stock_prices_path else [])
-        + _smoothing_args(), step=STEP_ANALYZE)
+        + etf_args + _brake_args(_nav, _nav_peak), step=STEP_ANALYZE)
     notes.append(f"✅ 分析报告已产出：{report_json}（分析日 = {analysis_asof}）")
     # 🔴 穿透分平滑口径披露：每日链**不复制**平滑参数（单一事实源在研究链 `config.py`），
     #    但日报必须把**实际生效**的排序口径写出来 ⇒ 读分析报告里的 `score_smoothing` 段。
@@ -1207,6 +1568,9 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
         prices_path=prices_path,
         universe_path=universe_path,
         holdings_arg=holdings_arg,
+        nav=_nav,
+        nav_peak=_nav_peak,
+        etf_args=etf_args,
     )
 
     # ---- 3/4. TradingAgents 阶段 ----
@@ -1223,6 +1587,13 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
         #    喂给 TA 上下文 ⇒ 避免 build_ta_context 回落到 canonical 旧行情，
         #    导致 corr120 / 拥挤度与规则层对不上。
         "--prices", str(prices_path),
+        # 🔴 2026-11-18（用户目标文档 §二.1）：**强制**喂实盘账户口径。
+        #    旧口径：build_ta_context 读研究链 canonical 账户（2026-11-04 旧件：
+        #    总资产 29,854.67 / 现金 15,518.87 / 5 只持仓 / 权益 48%）
+        #    ⇒ TA 以为账户是重仓 ⇒ 给出 Underweight + 权益上限 20%
+        #    ⇒ 下游拿真实 23.43% 去比 ⇒ 「一笔不动」⇒ 实盘前夜的风控大脑看着假账本。
+        #    ⇒ 现在必须用本轮快照导出的实盘口径（`account_context.json`）。
+        "--account-json", str(account_json_path),
     ], step=STEP_CONTEXT)
     notes.append(f"✅ TA 上下文已产出：{run_path / 'ta_research_context.md'}")
     llm_status = "skipped"
@@ -1321,7 +1692,7 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
     #    也不用信号日旧价冒充节点日价。
     node_reprice_error: str | None = None
     try:
-        _run_cmd([
+        _reprice_cmd = [
             DC.QL_PY, str(_RESEARCH_ROOT / "reprice_node_day.py"),
             "--node-date", signal_date,
             "--plan", str(plan_json),
@@ -1331,7 +1702,16 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
             "--total-assets", f"{DC.TOTAL_ASSETS}",
             "--total-assets-basis", "plan",
             "--out-dir", str(run_path),
-        ], step=STEP_REPRICE)
+        ]
+        if live_trade:
+            # 🔴 2026-12-02（用户复盘发现）：实盘态把**券商实测费率**（万 2.32 ＋ 未免五 5 元）
+            #    传进重算工具 —— **只用于费用披露**，重算的股数/金额计算仍走**回测冻结口径**
+            #    （`plan.meta.params.commission_bp`）⇒ 两套口径**分层**，不许混算。
+            _reprice_cmd += [
+                "--live-commission-rate", f"{DC.COMMISSION_RATE}",
+                "--live-min-commission", f"{DC.MIN_COMMISSION}",
+            ]
+        _run_cmd(_reprice_cmd, step=STEP_REPRICE)
         notes.append(f"✅ 节点日重算已产出：{node_json}")
     except Exception as exc:
         if live_trade:
@@ -1351,7 +1731,20 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
     if node_reprice_error is None:
         node_payload = json.loads(node_json.read_text(encoding="utf-8"))
         _actions = node_payload.get("actions") or []
-        _exec_date = node_payload.get("meta", {}).get("execution_date") or execution_date
+        # 🔴 2026-12-01（用户拍板 §三 · 铁律）：**执行日只认锁死日历**
+        #    （`DC.NEXT_SIGNAL_DATE` ⇒ `DC.NEXT_EXECUTION_DATE`；否则 None）。
+        #    🔴 旧口径 `node_payload.meta.execution_date or execution_date`
+        #    ⇒ **节点日重算自造执行日**（节点日 + 1 交易日）
+        #    ⇒ 11-30 实盘批次**凭空造出一张 12-01 执行卡**（而 12-01 只是信号日）
+        #    ⇒ 本轮**只认锁死日历**；节点自带日期若不一致 ⇒ 如实披露、以日历为准。
+        _exec_date = execution_date
+        _node_exec = node_payload.get("meta", {}).get("execution_date")
+        if _node_exec and _exec_date and str(_node_exec) != str(_exec_date):
+            notes.append(
+                f"⚠️ 节点日重算自带的执行日（{_node_exec}）与**锁死日历**"
+                f"（{_exec_date}）不一致 ⇒ **以锁死日历为准**"
+                "（不许节点日重算自造执行日）。"
+            )
     else:
         _actions = plan_payload.get("actions") or []
         _exec_date = execution_date
@@ -1365,6 +1758,7 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
         live_trade=live_trade,
         node_reprice_ok=(node_reprice_error is None),
         node_reprice_error=node_reprice_error or "",
+        silent_defense=bool(silent_defense),
     )
     notes.append(
         f"✅ 执行卡片已组装：{len(card.get('orders') or [])} 条动作"
@@ -1373,7 +1767,8 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
     )
 
     # ---- 执行卡落盘（🔴 审计用：信号日决策必须留一份**可复查**的执行卡） ----
-    card_path = persist_execution_card(card, run_path, signal_date)
+    card_path = persist_execution_card(card, run_path, signal_date,
+                                       model_version=model_version)
     notes.append(f"✅ 执行卡片已落盘：{card_path}")
 
     return {
@@ -1423,15 +1818,60 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
 # =============================================================================
 # C. 组合算术 —— 执行卡片（研究链里**没有**的硬约束都在这里）
 # =============================================================================
-def _est_fee(amount: float, side: str | None) -> float:
-    """费用估算：买入 = max(金额×佣金率, 最低佣金)；卖出另加**印花税**（单边千一）。
+def _limit_price_band(
+    price: float | None,
+    slippage_rate: float,
+    tick: float = 0.001,
+) -> tuple[float | None, float | None]:
+    """每股**限价参考区间** = 参考价 ± 滑点估算，**至少 1 个最小价位**（ETF 0.001）。
 
-    🔴 卖出才有印花税 ⇒ 同一金额下卖出费**一定**高于买入费（测试会锁住这条）。
+    🔴 2026-12-02（用户复盘发现）：旧交付面把**金额**口径的 `est_slippage`
+    （元）直接当**每股价格**加减 ⇒ 区间被放大约 100 倍
+    （512890 变成 0.7227 ~ 1.7693）⇒ **下单完全不可用**。
+    ⇒ 这里给**每股**口径：半宽 = 参考价 × 滑点率，**下限 1 个价位**
+    （价格最小变动单位），并落到价位网格上。
+    """
+    if price is None:
+        return None, None
+    try:
+        px = float(price)
+    except (TypeError, ValueError):
+        return None, None
+    half = abs(px) * float(slippage_rate or 0.0)
+    if half < tick / 2.0:
+        half = tick / 2.0
+    low = round(px - half, 3)
+    high = round(px + half, 3)
+    # 落到价位网格上（ETF 报价 0.001），并保证区间**至少跨 1 个价位**
+    low = max(low, round(px - tick, 3))
+    high = min(high, round(px + tick, 3))
+    if high - low < tick - 1e-9:
+        low = round(px - tick, 3)
+        high = round(px + tick, 3)
+    return low, high
+
+
+def _est_fee(amount: float, side: str | None) -> float:
+    """费用估算：**买入 = 卖出** = max(金额×佣金率, 最低佣金) ＋ 金额×过户费（场内 ETF **免印花税**）。
+
+    🔴 2026-11-27（P2：ETF 卖出侧印花税归零）：旧口径在**卖出侧**叠加千一印花税
+       ⇒ 同一金额下卖出费**一定**高于买入费 ⇒ **高估交易摩擦**，且与研究链**不同源**
+       （研究链 `manu/etf_rotation/config.py:245`、`backtest.py:8` 均写明「ETF 免印花税」）。
+       ⇒ 现在**同金额卖出费 == 买入费 == max(金额×佣金率, 最低佣金)**。
+    ⚠️ ``side`` 只作**语义标注**（买入 / 卖出 / 持有），**不再改数值**；
+       **股票线另计**（个股卖出单边千一），但**本链只跑 ETF**。
+
+    🔴 2026-12-01（实盘真实费率固化 · 用户 2026-11-30 实测「万 2.32 · 未免五」）：
+       * **最低 5 元优先**（`max(额×费率, 5.00)`）**保持不变** —— 这正是用户账户
+         的真实行为（单笔 ≲ 2 万元 ⇒ 起征线 ≈ 21,552 元 ⇒ **全额按 5 元计**）；
+       * 过户费（`DC.TRANSFER_FEE_RATE`）**并入**费用口径（当前 **0.0** ⇒ 数值恒为 0
+         ⇒ **不改变任何既有金额**）⇒ 让「**披露口径**」与「**计算口径**」真正同一口径
+         （否则卡上披露一个费率、计算里却不用它 ⇒ 口径说谎）。
     """
     amt = abs(float(amount))
     fee = max(amt * float(DC.COMMISSION_RATE), float(DC.MIN_COMMISSION))
-    if side == "sell":
-        fee += amt * float(DC.STAMP_DUTY_RATE)
+    #: 🔴 过户费（场内 ETF 口径，当前恒为 0.0）—— **不享受** 5 元下限，故**另计**。
+    fee += amt * float(DC.TRANSFER_FEE_RATE)
     return fee
 
 
@@ -1439,6 +1879,118 @@ def _buy_cost(amount: float) -> float:
     """一笔买入**占用**的现金 = 金额 + 佣金 + 滑点估算（现金缓冲守卫用）。"""
     amt = abs(float(amount))
     return amt + _est_fee(amt, "buy") + amt * float(DC.SLIPPAGE_RATE)
+
+
+def merge_actions_by_code(
+    actions: list[dict] | None,
+    account_positions: list[dict] | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """🔴 **标的级终态归并**（ticker 唯一主键）—— 多来源行动行归并成「每个 ticker 一行」。
+
+    🔴 2026-11-23（真机缺陷：**同标的双行冲突**）
+    实测 2026-11-20 的计划件对 **同一标的 `512800`** 产出**两条冲突行**：
+    一行「已持仓但未进入目标名额」目标 **0 股**、一行「TA 顺延补位」目标 **1,000 股**，
+    两行**都按期初 7,700 股起算** ⇒ 下游按行折算 ⇒ 合计卖出 **14,400 股 > 持仓 7,700 股**
+    ⇒ 执行卡 `cash_end = 36,680.60` **超过**总资产 `30,501.07`（虚增 **6,179.53 元**）
+    ⇒ `post_trade.positions` 里 512800 重复两次
+    ⇒ 逐日台账 `(日期, 代码)` 主键碰撞 ⇒ **重跑不幂等**。
+
+    ⇒ 本函数是**执行层的最后一道闸**（上游 `final_rebalance_plan` 已就地修好源侧，
+      这里**再兜一层** ⇒ 任何来源的动作表都先归并、再折算）：
+      - **后序合法覆盖前序**：同一 ticker 的**最后一行**是终态（目标权重 / 目标股数）；
+      - **期初股数**：动作行自报值与账户快照不一致 ⇒ **如实披露，不静默取其一**
+        （动作行的 `current_shares` 本身是研究链算出的期初实际持仓；
+          **卖出上限**以账户快照为准 ⇒ 由 `build_execution_card` 的**硬断言①**兜底）；
+      - `delta_shares` **只允许**在最后一步算一次 = 终态目标股数 − 期初股数
+        （执行卡本来就是这么算的 ⇒ 归并后每个 ticker 只有一行 ⇒ 只算一次）。
+
+    返回
+    ----
+    ``(merged_actions, disclosure)``：归并后的动作表 ＋ 逐条归并披露（审计要看得到）。
+    """
+    rows = [dict(a) for a in (actions or [])]
+    acct_shares: dict[str, int] = {}
+    for pos in (account_positions or []):
+        _code = str(pos.get("code") or "").strip().zfill(6)
+        _sh = _i(pos.get("shares"))
+        if _code and _sh is not None:
+            acct_shares[_code] = int(_sh)
+
+    order: list[str] = []
+    grouped: dict[str, list[dict]] = {}
+    unkeyed: list[dict] = []
+    for a in rows:
+        code = str(a.get("code") or "").strip().zfill(6)
+        if not code:
+            #: 🔴 无代码行**没有 ticker** ⇒ 谈不上「同标的双行」⇒ 原样保留（不丢数据）
+            unkeyed.append(a)
+            continue
+        if code not in grouped:
+            grouped[code] = []
+            order.append(code)
+        grouped[code].append(a)
+
+    merged: list[dict] = []
+    disclosure: list[dict] = []
+    for code in order:
+        group = grouped[code]
+        #: 🔴 **后序合法覆盖前序** ⇒ 终态 = 同一 ticker 的**最后一行**
+        terminal = dict(group[-1])
+        terminal["code"] = code
+        if len(group) > 1:
+            _reasons = [str(a.get("reason") or "") for a in group]
+            _reasons = [r for r in _reasons if r]
+            terminal["reason"] = "｜".join(dict.fromkeys(_reasons))
+            terminal["merged_action_rows"] = len(group)
+            disclosure.append({
+                "code": code,
+                "name": str(terminal.get("name") or ""),
+                "n_rows": len(group),
+                "winning_row_index": len(group) - 1,
+                "terminal_target_weight": _f(terminal.get("target_weight")),
+                "terminal_target_shares": _i(terminal.get("target_shares")),
+                "rule": "后序合法覆盖前序（同一 ticker 只保留终态一行）",
+            })
+        #: 🔴 **期初股数：动作行自报值与账户快照不一致 ⇒ 如实披露，不静默取其一**
+        #    （归并只管「终态」（后序覆盖前序）⇒ **不改写**期初股数：
+        #      ① 动作行的 `current_shares` 就是研究链算出的**期初实际持仓**
+        #         （生产口径来自 `account_snapshot.csv` ⇒ 与账户快照同源）；
+        #      ② 账户快照是**卖出上限**的权威 ⇒ 由下面的**硬断言①**兜底，
+        #         不在这里偷偷改写语义（改写会让「封顶不得反向减仓」等既有守卫失真）。
+        if code in acct_shares:
+            _prev = _i(terminal.get("current_shares"))
+            if _prev is not None and int(_prev) != acct_shares[code]:
+                terminal["current_shares_conflict"] = {
+                    "action_row_value": int(_prev),
+                    "account_value": acct_shares[code],
+                }
+                disclosure.append({
+                    "code": code,
+                    "name": str(terminal.get("name") or ""),
+                    "n_rows": len(group),
+                    "winning_row_index": len(group) - 1,
+                    "terminal_target_weight": _f(terminal.get("target_weight")),
+                    "terminal_target_shares": _i(terminal.get("target_shares")),
+                    "rule": (
+                        "🔴 期初股数冲突：动作行自报 "
+                        f"{int(_prev)} 股 vs 账户快照 {acct_shares[code]} 股"
+                        " ⇒ **如实披露，不静默取其一**"
+                        "（卖出上限以**账户快照**为准 ⇒ 由硬断言①兜底）"
+                    ),
+                })
+        merged.append(terminal)
+    for a in unkeyed:
+        merged.append(a)
+        disclosure.append({
+            "code": "",
+            "name": str(a.get("name") or ""),
+            "n_rows": 1,
+            "winning_row_index": 0,
+            "terminal_target_weight": _f(a.get("target_weight")),
+            "terminal_target_shares": _i(a.get("target_shares")),
+            "rule": "无代码行动行（原样保留，不参与标的级归并）",
+        })
+    return merged, disclosure
 
 
 def _aggregate_cash(orders: list[dict]) -> dict[str, float]:
@@ -1456,21 +2008,45 @@ def _aggregate_cash(orders: list[dict]) -> dict[str, float]:
 
 
 def persist_execution_card(
-    card: dict, run_path: str | Path, signal_date: str
+    card: dict, run_path: str | Path, signal_date: str,
+    *, model_version: str | None = None,
 ) -> Path:
     """把执行卡落盘 ⇒ `<run_path>/execution_card_<YYYYMMDD>.json`。
 
     🔴 **审计用**：信号日的执行卡必须留一份**可复查**的产物 —— 邮件正文会被
     排版吃掉，原始结构化决策才有追溯价值。
+    🔴 2026-11-26：执行卡原本**完全无版本字段** ⇒ 事后分不清「这张卡是哪一版算的」
+       ⇒ 卡里**必须带 ``model_version``**（取值：显式传入 → 快照 manifest → ``daily_config.MODEL_VERSION``）。
     """
     out_dir = Path(run_path)
     out_dir.mkdir(parents=True, exist_ok=True)
+    card["model_version"] = _resolve_model_version(model_version, out_dir)
     path = out_dir / f"execution_card_{str(signal_date).replace('-', '')}.json"
     path.write_text(
         json.dumps(card, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8",
     )
     return path
+
+
+def _resolve_execution_date(signal_date: object = None) -> str | None:
+    """🔴 2026-12-01（用户拍板 §三 · 铁律）：**执行日只认锁死日历**。
+
+    【钉的是什么】
+    旧口径在**交付层**从**节点日重算产物**里取执行日
+    （``node_payload.meta.execution_date`` ＝ 节点日 + 1 交易日）
+    ⇒ **非信号日自造执行日** ⇒ 11-30 实盘批次**凭空造出一张 12-01 执行卡**
+    （而 12-01 只是**信号日**，12-02 才是执行日）⇒ 下游差点误下单。
+
+    【口径】执行日 ＝ **锁死日历**：
+      * ``signal_date == DC.NEXT_SIGNAL_DATE`` ⇒ ``DC.NEXT_EXECUTION_DATE``；
+      * 其余（**非**信号日，**含执行日本身**）⇒ ``None``
+        ⇒ **没有合法执行日** ⇒ 执行卡**不许**可下单
+        （闸在 ``build_execution_card`` 的 ``order_enabled``）。
+    """
+    if str(signal_date or "") == str(DC.NEXT_SIGNAL_DATE):
+        return str(DC.NEXT_EXECUTION_DATE)
+    return None
 
 
 def build_execution_card(*, actions: list[dict] | None = None, account: Any = None,
@@ -1482,7 +2058,8 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
                          cash_buffer_max: float | None = None,
                          live_trade: bool = False,
                          node_reprice_ok: bool = True,
-                         node_reprice_error: str = "") -> dict:
+                         node_reprice_error: str = "",
+                         silent_defense: bool = False) -> dict:
     """把研究链的动作表折算成**可下单的执行卡片**（含研究链没有的硬约束）。
 
     硬约束（全部来自 ``daily_config``）：
@@ -1530,6 +2107,28 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
 
     acc, acc_warnings = _resolve_account(account)
     warnings.extend(acc_warnings)
+
+    # 🔴 2026-11-23（真机缺陷：**同标的双行冲突** · 根因修复 · 执行层兜底）
+    #   动作表可能对**同一 ticker** 给出多条冲突行
+    #   （规则层调仓「目标 0 股」 + TA 顺延补位「目标 1,000 股」 + 孤儿持仓保留）
+    #   ⇒ 逐行折算 ⇒ 合计卖出 > 持仓 ⇒ `cash_end` 虚增 ⇒ `post_trade.positions` 重复
+    #   ⇒ 台账 `(日期, 代码)` 主键碰撞 ⇒ 重跑不幂等。
+    #   ⇒ 这里先做**标的级终态归并**（ticker 唯一主键、**后序合法覆盖前序**）
+    #     ⇒ 每个 ticker 只剩**一行** ⇒ 下游 `delta_shares` 只算一次
+    #     ＝ 终态目标股数 − 期初实际持仓股数（期初股数取**账户快照真值**）。
+    _merged_actions, _merge_disp = merge_actions_by_code(actions, acc.get("positions") or [])
+    actions = _merged_actions
+    for _d in _merge_disp:
+        if int(_d.get("n_rows") or 1) > 1:
+            warnings.append(
+                f"🔴 同一标的 {_d['code']} {_d['name']} 出现 **{_d['n_rows']} 条行动行**"
+                f" ⇒ 已按「后序合法覆盖前序」归并为 1 条"
+                f"（终态目标股数 {_d['terminal_target_shares']}）"
+                f"｜{_d['rule']}"
+            )
+        elif "期初股数冲突" in str(_d.get("rule") or ""):
+            warnings.append(f"🔴 {_d['code']} {_d['name']}：{_d['rule']}")
+
     total_assets = _f(acc.get("total_assets"))
     cash = _f(acc.get("cash"))
     market_value = _f(acc.get("market_value"))
@@ -1539,23 +2138,35 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
         market_value = total_assets - cash
 
     # 🔴 2026-11-10：**生效的现金下限** = 「绝对下限」与「比例下限」**取大者**
-    #    （比例下限 = 总资产 × 现金预留比例 ⇒ 权益上限 = 1 - 预留比例 = 80%）。
-    #    旧口径只看绝对 200 元 ⇒ 允许权益配到 100%（不留现金）⇒ 与规则层不一致。
-    reserve_req = (total_assets * float(DC.CASH_RESERVE_RATIO)) if total_assets else None
+    # 🔴 2026-11-27（用户拍板）：比例下限的**比例**由「现金预留比例 20%」改成
+    #    **执行缓冲比例 5%**（`DC.EXECUTION_BUFFER_RATIO`）。
+    #    【为什么】旧口径把「总资产 × 20%」当**硬性现金底线** ⇒ 与**规则层权益上限**
+    #    （= 1 − 20% = 80%；单一事实源 `config.CASH_RESERVE_RATIO` ⇒ `_EQUITY_CAP`）
+    #    **重复约束**（同一个比例被缩放两次）；且在「生效权益上限 ≤ 35%」时（现金 ≥ 65%）
+    #    **完全被遮蔽** ⇒ 纯死代码，却平白锁死 6,092.86 元可用资金（3 万体量下更易撞
+    #    5 元最低佣金）。⇒ 现在下限只承担**工程容错**（整手凑整 + T+1 尾盘跳空）；
+    #    **风控职责仍归规则层权益上限**（本链不碰）。
+    #: 执行缓冲比例下限（**唯一被强制**的现金下限）
+    reserve_req = (total_assets * float(DC.EXECUTION_BUFFER_RATIO)) if total_assets else None
     buf_min_eff = max(buf_min, reserve_req) if reserve_req is not None else buf_min
+    #: 🔴 2026-11-27：规则层权益预算派生的**现金预留**（20%）—— 只作**披露 + 告警**，
+    #:    **不再**由每日链强制（强制下限 = 上面的执行缓冲）。
+    rule_reserve_req = (
+        (total_assets * float(DC.CASH_RESERVE_RATIO)) if total_assets else None
+    )
     #: 生效下限的**可读说明**（绝对下限 vs 比例下限）⇒ 告警文案里必须能看出是哪一个在起作用
     if reserve_req is None:
         buf_min_note = f"绝对下限 {buf_min:.2f} 元（账户缺 total_assets ⇒ 比例下限不参与）"
     elif reserve_req > buf_min:
         buf_min_note = (
             f"生效下限 {buf_min_eff:.2f} 元"
-            f"（比例下限 {reserve_req:.2f} 元 = 总资产 × {DC.CASH_RESERVE_RATIO:.0%}"
+            f"（执行缓冲比例下限 {reserve_req:.2f} 元 = 总资产 × {DC.EXECUTION_BUFFER_RATIO:.0%}"
             f" > 绝对下限 {buf_min:.2f} 元 ⇒ 取比例下限）"
         )
     else:
         buf_min_note = (
             f"生效下限 {buf_min_eff:.2f} 元"
-            f"（绝对下限 {buf_min:.2f} 元 ≥ 比例下限 {reserve_req:.2f} 元 ⇒ 取绝对下限）"
+            f"（绝对下限 {buf_min:.2f} 元 ≥ 执行缓冲比例下限 {reserve_req:.2f} 元 ⇒ 取绝对下限）"
         )
 
     orders: list[dict] = []
@@ -1820,6 +2431,9 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
             "est_amount": est_amount,
             "est_fee": est_fee,
             "est_slippage": est_slippage,
+            # 🔴 2026-12-02：每股**限价参考区间**（供手工挂单直接取用）
+            "limit_price_low": _limit_price_band(price, DC.SLIPPAGE_RATE)[0],
+            "limit_price_high": _limit_price_band(price, DC.SLIPPAGE_RATE)[1],
             "capped": capped,
             "cap_note": cap_note,
             "reason": str(act.get("reason") or ""),
@@ -1888,9 +2502,11 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
         if cash_end > buf_max + 1e-9:
             # 🔴 2026-11-10：现金里**有一部分是规则要求的预留**（不是「多余资金」）
             #    ⇒ 告警必须把这两部分分开说，否则每张卡都在报假警。
+            # 🔴 2026-11-27：口径随「执行缓冲」改写 —— 这里引用的是**执行缓冲**（5%）；
+            #    20% 已降级为**规则层披露**，不再是被强制的下限。
             _reserve_note = (
-                f"｜其中现金预留 {reserve_req:.2f} 元"
-                f"（总资产 × {DC.CASH_RESERVE_RATIO:.0%}）是**规则要求**，不属于多余资金"
+                f"｜其中执行缓冲 {reserve_req:.2f} 元"
+                f"（总资产 × {DC.EXECUTION_BUFFER_RATIO:.0%}）是**执行容错要求**，不属于多余资金"
                 if (reserve_req is not None and cash_end >= reserve_req - 1e-9) else ""
             )
             warnings.append(
@@ -1950,6 +2566,58 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
         })
     equity_amount = sum(p["market_value"] or 0.0 for p in positions)
 
+    # ==================================================================
+    # 🔴 2026-11-23（真机缺陷：**同标的双行冲突**）—— **两道硬断言（Fail-Closed）**
+    #   断言①：**卖出股数 ≤ 期初可用股数**（按 code 汇总）⇒ 超出 ⇒ 直接 raise
+    #   断言②：**cash_end ≤ total_assets + 1.0**（容忍 1 元浮点误差）⇒ 超出 ⇒ 直接 raise
+    #   ⇒ 目的：从**根源**杜绝「账面虚增」这类畸变被执行卡带进实盘。
+    #   ⇒ 落点在**执行卡构造之前** ⇒ 抛异常 ⇒ 执行卡**不予落盘** ⇒ 阶段失败（`--full` 硬失败）。
+    #   ⚠️ 前提（运维约定）：跑批**之前**账户快照必须已刷新到**节点日收盘口径**
+    #      （`daily_config.ACCOUNT_SNAPSHOT_DATE` / `TOTAL_ASSETS` / `CASH`）
+    #      ⇒ 账户价 == 卡片价 ⇒ 断言②不会因隔夜价格漂移而误伤。
+    # ==================================================================
+    #: 期初可用股数：**账户快照优先**（权威）⇒ 账户没有该标的才回退到行动行自报值
+    _acct_shares: dict[str, int] = {}
+    for _pos in (acc.get("positions") or []):
+        _c = str(_pos.get("code") or "").strip().zfill(6)
+        _s = _i(_pos.get("shares"))
+        if _c and _s is not None:
+            _acct_shares[_c] = int(_s)
+
+    _sell_by_code: dict[str, int] = {}
+    _row_shares: dict[str, int] = {}
+    for _o in orders:
+        _c = str(_o.get("code") or "").strip().zfill(6)
+        _d = _i(_o.get("delta_shares"))
+        if not _c or _d is None:
+            continue
+        if int(_d) < 0:
+            _sell_by_code[_c] = _sell_by_code.get(_c, 0) + int(_d)
+        _cur = _i(_o.get("current_shares"))
+        if _cur is not None:
+            _row_shares[_c] = max(_row_shares.get(_c, 0), int(_cur))
+
+    for _c in sorted(_sell_by_code):
+        _sell_shares = -int(_sell_by_code[_c])
+        _avail = _acct_shares.get(_c, _row_shares.get(_c))
+        if _avail is None:
+            continue
+        if _sell_shares > int(_avail):
+            raise ValueError(
+                f"🔴 Fail-Closed 断言①失败：{_c} 卖出股数 {_sell_shares} > 期初可用股数 "
+                f"{int(_avail)}（超卖 {_sell_shares - int(_avail)} 股）"
+                f" ⇒ 执行卡**不予落盘**（多半是「同标的双行」没归并干净）"
+            )
+
+    _cash_end_check = _f(cash_flow.get("cash_end"))
+    if _cash_end_check is not None and total_assets is not None:
+        if _cash_end_check > total_assets + 1.0:
+            raise ValueError(
+                f"🔴 Fail-Closed 断言②失败：调仓后现金 {_cash_end_check:.2f} 元 > 总资产 "
+                f"{total_assets:.2f} 元（虚增 {_cash_end_check - total_assets:.2f} 元）"
+                f" ⇒ 执行卡**不予落盘**（多半是「同标的双行」重复计卖出）"
+            )
+
     n_built = sum(1 for p in positions if (p["shares"] or 0) > 0)
     if n_built < n_target:
         warnings.append(
@@ -1967,6 +2635,33 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
                     warnings.append(text)
 
     cash_end_value = _f(cash_flow.get("cash_end"))
+    # 🔴 2026-11-27：20% 硬性现金底线已移除 ⇒ 「规则层权益上限隐含的 20% 预留」若被击穿，
+    #    **必须显式告警**（否则等于把风控线静默降级成一张披露表）。
+    if (
+        cash_end_value is not None
+        and rule_reserve_req is not None
+        and cash_end_value < rule_reserve_req - 1e-9
+    ):
+        warnings.append(
+            f"🔴 调仓后现金 {cash_end_value:.2f} 元 < 规则层权益上限隐含的预留 "
+            f"{rule_reserve_req:.2f} 元（总资产 × {DC.CASH_RESERVE_RATIO:.0%}）"
+            f" ⇒ **权益超配**（每日链不再强制该线 ⇒ 由规则层/交付闸门判红）"
+        )
+    # 🔴 2026-12-02（用户复盘发现）：**生效权益上限**必须**上卡** ——
+    #    12-01 那张卡把上限跳到 80% 而卡上**只字未提** ⇒ 用户无从判红。
+    #    ⇒ 逐分支镜像生产口径（`final_rebalance_plan.ta_screening`）：
+    #       effective_cap / base_cap / stance / reason / breach 全部**如实上卡**。
+    _ta_screen = (plan_json or {}).get("ta_screening") or {}
+    _cap_rec = _ta_screen.get("equity_cap_ta_recommendation") or {}
+    _cap_eff = _ta_screen.get("equity_cap_effective")
+    if isinstance(_cap_eff, (int, float)) and not isinstance(_cap_eff, bool):
+        warnings.append(
+            f"ℹ️ **生效权益上限 {float(_cap_eff):.0%}**"
+            f"（基础上限 {_ta_screen.get('equity_cap')}｜TA 立场 {_cap_rec.get('stance')}"
+            f"｜口径 {_cap_rec.get('reason')}）"
+            "⇒ 本轮权益**只能用到这个比例**；目标席位建不满的部分**归现金躺平**"
+            "（不为了凑满目标而超配）"
+        )
     card = {
         "asof": run_paths.normalize_date(asof),
         "execution_date": run_paths.normalize_date(execution_date),
@@ -1980,6 +2675,11 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
             "market_value": market_value,
         },
         "orders": orders,
+        #: 🔴 2026-11-23：**标的级终态归并**的逐条披露（审计要看得到「哪只被合并过」）
+        "merge_disclosure": _merge_disp,
+        #: 🔴 2026-12-02：**生效权益上限的逐分支镜像**（stance / 上限 / 理由）
+        #:    ⇒ 此前卡上只字未提上限，用户看到 80% 的旧卡无从判红。
+        "equity_cap_ta_recommendation": _cap_rec or None,
         "post_trade": {
             "cash": cash_end_value,
             "equity_amount": round(equity_amount, 2),
@@ -1990,9 +2690,22 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
                 cash_end_value >= buf_min_eff - 1e-9 if cash_end_value is not None else None
             ),
             # 🔴 2026-11-10：现金**预留**口径（比例 / 比例下限金额 / 是否达标）
+            # 🔴 2026-11-27：这里的 20% **降级为「规则层权益预算的镜像披露」**（不再被强制）；
+            #    真正被强制的是下面的**执行缓冲**（5%）。**数值口径与旧版一致**（同一条 20%）。
             "cash_reserve_ratio": float(DC.CASH_RESERVE_RATIO),
-            "cash_reserve_required": (round(reserve_req, 2) if reserve_req is not None else None),
+            "cash_reserve_required": (
+                round(rule_reserve_req, 2) if rule_reserve_req is not None else None
+            ),
             "cash_reserve_ok": (
+                cash_end_value >= rule_reserve_req - 1e-9
+                if (cash_end_value is not None and rule_reserve_req is not None) else None
+            ),
+            # 🔴 2026-11-27（用户拍板）：**执行缓冲**口径（每日链**唯一被强制**的现金下限）
+            "execution_buffer_ratio": float(DC.EXECUTION_BUFFER_RATIO),
+            "execution_buffer_required": (
+                round(reserve_req, 2) if reserve_req is not None else None
+            ),
+            "execution_buffer_ok": (
                 cash_end_value >= reserve_req - 1e-9
                 if (cash_end_value is not None and reserve_req is not None) else None
             ),
@@ -2007,17 +2720,38 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
             "cash_buffer_min": buf_min,
             "cash_buffer_max": buf_max,
             # 🔴 2026-11-10：**生效下限**（绝对 vs 比例取大者）+ 现金预留比例
+            # 🔴 2026-11-27：生效下限的**比例**由 20% 改成 **执行缓冲 5%**
+            #    （本账户 6,092.86 元 ⇒ **1,523.21 元**）⇒ 20% 硬性现金底线**已移除**。
             "cash_buffer_min_eff": buf_min_eff,
             "cash_reserve_ratio": float(DC.CASH_RESERVE_RATIO),
+            "execution_buffer_ratio": float(DC.EXECUTION_BUFFER_RATIO),
             "commission_rate": float(DC.COMMISSION_RATE),
             "min_commission": float(DC.MIN_COMMISSION),
             "stamp_duty_rate": float(DC.STAMP_DUTY_RATE),
+            "transfer_fee_rate": float(DC.TRANSFER_FEE_RATE),
             "slippage_rate": float(DC.SLIPPAGE_RATE),
+            # 🔴 2026-12-02：生效权益上限**上卡**（逐分支镜像生产口径）
+            "equity_cap_effective": _ta_screen.get("equity_cap_effective"),
+            "equity_cap_base": _ta_screen.get("equity_cap"),
+            "equity_cap_stance": _cap_rec.get("stance"),
+            "equity_cap_reason": _cap_rec.get("reason"),
+            "equity_cap_breach": _ta_screen.get("equity_cap_breach"),
         },
     }
+    # 🔴 2026-12-01（用户拍板 §三 · 铁律）：**日历门禁 fail-closed**
+    #    ⇒ 「可下单」必须**同时**满足三条：
+    #      ① `live_trade=True`（实盘态）；
+    #      ② **有合法执行日**（`execution_date` 只认锁死日历
+    #         ＝ `DC.NEXT_SIGNAL_DATE` ⇒ `DC.NEXT_EXECUTION_DATE`；否则 None）
+    #         ⇒ **非信号日 ⇒ 没有执行日 ⇒ 一律不许下单**；
+    #      ③ **不在静默防守窗口**（窗口内严禁任何买入指令）。
+    _exec_ok = execution_date is not None
+    _buy_ok = _exec_ok and not bool(silent_defense)
     # 🔴 **副作用开关**：``live_trade=False``（缺省）⇒ 观察卡（**挂单禁用**）
     card["live_trade"] = bool(live_trade)
-    card["order_enabled"] = bool(live_trade)
+    card["order_enabled"] = bool(live_trade) and _buy_ok
+    card["execution_date_present"] = bool(_exec_ok)
+    card["silent_defense"] = bool(silent_defense)
     if not live_trade:
         # 🆕 **观察卡**：打上水印 + 禁用标记 ⇒ 任何下游/人工都不会误当实盘挂单
         card["observation_only"] = True
@@ -2027,6 +2761,30 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
             f"{snap_mod.OBSERVATION_WATERMARK}"
             "本卡仅用于观察当日 Alpha 与 ETF 排序演化，**不可下单**。"
         )
+        for _o in card.get("orders") or []:
+            _o["disabled"] = True
+            _o["order_enabled"] = False
+    elif not _buy_ok:
+        # 🔴 2026-12-01（用户拍板 §三 · 铁律）：**实盘态但日历门禁没放行**
+        #    ⇒ 强制降级成观察卡（挂单禁用）⇒ **不许**产出可下单卡。
+        #    ① 无执行日 ⇒ 本轮**不是**锁死信号日（执行日只认锁死日历）；
+        #    ② 静默防守窗口 ⇒ 窗口内严禁任何买入指令。
+        card["observation_only"] = True
+        card["disabled"] = True
+        card["watermark"] = snap_mod.OBSERVATION_WATERMARK
+        card["notice"] = (
+            f"{snap_mod.OBSERVATION_WATERMARK}"
+            + ("**本轮落在静默防守窗口 ⇒ 严禁任何买入指令**，"
+               if silent_defense else
+               "**本轮不是锁死信号日（执行日只认锁死日历）⇒ 没有合法执行日**，")
+            + " ⇒ 执行卡**不可下单**（发信/披露不受影响）。"
+        )
+        card["calendar_gate"] = {
+            "execution_date_present": bool(_exec_ok),
+            "silent_defense": bool(silent_defense),
+            "reason": ("静默防守窗口" if silent_defense
+                       else "非锁死信号日 ⇒ 无合法执行日"),
+        }
         for _o in card.get("orders") or []:
             _o["disabled"] = True
             _o["order_enabled"] = False

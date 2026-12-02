@@ -284,14 +284,22 @@ def describe_day(date_str) -> dict:
 
     返回键：``date`` / ``is_silent_defense`` / ``is_signal_date`` /
     ``execution_date`` / ``reason``。
+
+    🔴 2026-12-01（用户拍板 §三 · 铁律）：**「合法执行日」只有一个口径**
+    —— **执行日只认信号日**（与 ``daily/agents_rebalance.py::_resolve_execution_date``
+    **同一口径**）：``execution_date`` **只在** ``date_str`` 是锁死信号日
+    （``DC.NEXT_SIGNAL_DATE``）时**有值**；``date_str`` 落在**执行日当天**时
+    **一律是 ``None``**（本日不产生新信号 ⇒ 本轮**没有**可下单的执行日
+    ⇒ 执行卡**不可下单**）⇒ 日志与执行卡**不再互相打架**。
     """
     day = _parse_date(date_str, "日期")
     is_signal = day.isoformat() == str(DC.NEXT_SIGNAL_DATE)
     is_execution_day = day.isoformat() == str(DC.NEXT_EXECUTION_DATE)
     silent = is_silent_defense_window(day.isoformat())
-    execution_date = (
-        str(DC.NEXT_EXECUTION_DATE) if (is_signal or is_execution_day) else None
-    )
+    #: 🔴 **执行日只认信号日**：执行日**当天**本轮**没有**可下单的执行日
+    #:    （旧口径 `is_signal or is_execution_day` ⇒ 日志说「有合法执行日」、
+    #:    执行卡却说「没有合法执行日 ⇒ 不可下单」⇒ 同一轮自相矛盾）。
+    execution_date = str(DC.NEXT_EXECUTION_DATE) if is_signal else None
 
     if is_signal:
         reason = (

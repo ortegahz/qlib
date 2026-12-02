@@ -329,7 +329,12 @@ def collect(snapshot_dir: Path) -> dict:
             caliber_quotes.append(stripped)
         else:
             warnings_other += 1
-    obs_note = "否（观察态不下单）" if not live_trade else "见执行卡"
+    # 🔴 2026-11-30（服务器实盘批次·台账完整性红灯归因）：**实盘态此刻同样没成交**
+    #    （执行卡要等人工在执行日手工下单）⇒ 「是否成交」必须写成**未成交态**
+    #    （`check_record_ledger.py` 的未成交判据 = 以「否」开头；旧写法「见执行卡」
+    #    **不被识别** ⇒ 5 行 × 2 列被判「成交态行的 成交价='缺' 不是数字」）。
+    #    ⇒ 成交价 / 成交金额 一律「不适用」⇒ **不许**把「计划」冒充「成交」。
+    obs_note = "否（观察态不下单）" if not live_trade else "否（实盘卡·待手工执行）"
 
     # ---- 否决名单（唯一事实源 = ``ta_screening.rejected``，带出处）--------------
     veto_map: dict[str, dict] = {}
@@ -382,8 +387,8 @@ def collect(snapshot_dir: Path) -> dict:
             "目标股数": _fmt(act.get("target_shares")),
             "计划金额": _fmt(act.get("est_amount")),
             "是否成交": obs_note,
-            "成交价": "不适用" if not live_trade else MISSING,
-            "成交金额": "不适用" if not live_trade else MISSING,
+            "成交价": "不适用",
+            "成交金额": "不适用",
             "否决理由": veto_reason or MISSING,
             "否决出处": veto_src or MISSING,
             "顺延补位者": substitute_up or MISSING,
