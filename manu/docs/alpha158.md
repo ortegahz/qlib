@@ -11,12 +11,12 @@ KSFT2 - done
 OPEN0 - done
 HIGH0 - done
 LOW0 - done
-VWAP0
-ROC5
-ROC10
-ROC20
-ROC30
-ROC60
+VWAP0 - done
+ROC5 - done
+ROC10 - done
+ROC20 - done
+ROC30 - done
+ROC60 - done
 MA5 - done
 MA10 - done
 MA20 - done

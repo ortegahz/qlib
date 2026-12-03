@@ -42,6 +42,7 @@ import config as C  # noqa: E402  （落点常量单一事实源）
 import direction_vocab  # noqa: E402  （LLM 方向词表单一事实源：与语义守卫同表）
 import llm_final as llm_final_mod  # noqa: E402
 import overlap as overlap_mod  # noqa: E402  （候选池重合度筛查：唯一口径来源）
+import diversity as diversity_mod  # noqa: E402  （分散闸门：穿透重叠度＋滚动相关性，唯一口径来源）
 import min_trade_gate as gate_mod  # noqa: E402  （最小调仓门槛：阶段5/阶段6 单一事实源）
 
 LOT = 100  # ETF 最小交易单位：100 股（一手）
@@ -3045,6 +3046,30 @@ def apply_ta_screening(
                     " ⇒ 高重合排除（不许买）")
         return True, ""
 
+    def _sub_diversity_ok(code: str) -> tuple[bool, str]:
+        """🔴 2026-12-02（分散闸门）：顺延补位候选**也不许**与已入选集合高相关。
+
+        - 与任一**已入选**标的：穿透成分重叠度 > `DIVERSITY_OVERLAP_THRESHOLD`
+          **或** `corr{DIVERSITY_CORR_WINDOW}` > `DIVERSITY_CORR_THRESHOLD`
+          ⇒ **不许补位**（硬互斥）；
+        - 与任一已入选标的的**重合度不可核验**（成分权重查不到 + 相关性算不出）
+          ⇒ 新开仓 **fail-closed**（不许买查不到的东西；与 `§十四.164` R2 同精神）。
+        """
+        if not bool(C.DIVERSITY_GATE_ENABLED):
+            return True, ""
+        for x in sel_codes:
+            p = _div_pair_idx.get((code, x))
+            if p is None:
+                continue
+            if p.get("conflict"):
+                return False, (
+                    f"分散闸门：与已入选 {x} "
+                    f"{p.get('conflict_reason') or '高相关'} ⇒ 不许补位")
+            if p.get("unverifiable"):
+                return False, (
+                    f"分散闸门：与已入选 {x} 的重合度**不可核验** ⇒ fail-closed")
+        return True, ""
+
     # ---- ① 剔除：被否决的 action 从候选列表里移除（**不是卖出**）----
     kept: list[dict] = []
     dropped: list[dict] = []
@@ -3054,6 +3079,53 @@ def apply_ta_screening(
             dropped.append(a)
             continue
         kept.append(a)
+
+    # ---- 🔴 2026-12-02（用户拍板 · 分散闸门）：高相关的两只 ETF **不许同时入选** ----
+    #    口径（阈值唯一事实源 = `config.DIVERSITY_*`）：
+    #      穿透成分重叠度 `Σ_i min(w_A,i, w_B,i)` > 0.20 **或** `corr60` > 0.75 ⇒ 互斥；
+    #    实测 512800(银行ETF华宝) × 512890(红利低波ETF华泰柏瑞) 重叠度 = **0.3896** ⇒ 必拦。
+    #    🔴 **只约束新买入**（持仓席优先、不被动清仓 ⇒ 口径说明见 `diversity.py`）；
+    #    🔴 被剔除的席位**沿用既有顺延机制补位** ⇒ 名额让给低相关板块。
+    _div_codes = sorted(
+        {str(a.get("code") or "").zfill(6) for a in acts}
+        | {str(c.get("code") or "").zfill(6) for c in (cands or [])}
+    )
+    _div_pairs: list[dict] = []
+    _div_pair_idx: dict[tuple[str, str], dict] = {}
+    _div_result: dict = {}
+    _div_dropped_rows: list[dict] = []
+    if bool(C.DIVERSITY_GATE_ENABLED):
+        _div_pairs = diversity_mod.compute_diversity_pairs(
+            holdings=holdings, prices=prices, codes=_div_codes, asof=asof,
+            names=name_map,
+            overlap_thresh=C.DIVERSITY_OVERLAP_THRESHOLD,
+            corr_thresh=C.DIVERSITY_CORR_THRESHOLD,
+            corr_window=C.DIVERSITY_CORR_WINDOW,
+        )
+        for _p in _div_pairs:
+            _div_pair_idx[(_p["a"], _p["b"])] = _p
+            _div_pair_idx[(_p["b"], _p["a"])] = _p
+        _div_result = diversity_mod.apply_diversity_gate(
+            seats=kept, pairs=_div_pairs,
+            holdings=holdings, prices=prices, asof=asof, names=name_map,
+            held_codes=held,
+            overlap_thresh=C.DIVERSITY_OVERLAP_THRESHOLD,
+            corr_thresh=C.DIVERSITY_CORR_THRESHOLD,
+            corr_window=C.DIVERSITY_CORR_WINDOW,
+            enabled=bool(C.DIVERSITY_GATE_ENABLED),
+        )
+        kept = list(_div_result["kept"])
+        for _d in _div_result["dropped"]:
+            _row = dict(_d.get("action") or {})
+            _row["diversity_dropped"] = True
+            _row["diversity_reason"] = _d.get("reason")
+            _row["diversity_conflict_with"] = _d.get("conflict_with")
+            _row["diversity_kind"] = _d.get("kind")
+            _row["reason"] = (
+                f"{str(_row.get('reason') or '').strip()}｜{_d.get('reason')}"
+            ).strip("｜")
+            dropped.append(_row)
+            _div_dropped_rows.append(_row)
 
     # ---- 🔴 2026-11-11（缺陷 A）：被否决 ∩ 在持仓 ⇒「孤儿持仓」----
     #    旧行为：那几行**从计划里彻底消失** ⇒ 它们的市值在口径里凭空蒸发
@@ -3224,6 +3296,13 @@ def apply_ta_screening(
                 if _why_rej and len(gate_fail) < 6:
                     gate_fail.append(f"{code}（{_why_rej}）")
                 continue
+            # 🔴 2026-12-02（分散闸门）：**补位者也不许**与已入选集合高相关
+            #    （否则「前门剔掉红利低波、后门补进另一只高相关的红利 ETF」⇒ 闸门形同虚设）
+            _ok_div, _why_div = _sub_diversity_ok(code)
+            if not _ok_div:
+                if _why_div and len(gate_fail) < 6:
+                    gate_fail.append(f"{code}（{_why_div}）")
+                continue
             picked = c
             break
         if picked is None:
@@ -3236,14 +3315,18 @@ def apply_ta_screening(
                 _sub_cond = [
                     "原本未入选 / 未破位 / 未被 MA 过滤 / 覆盖达标（coverage "
                     f"≥ {float(C.MIN_E_COVERAGE):.0%}，缺失按不达标）",
-                    f"最终分 > {float(_SUBSTITUTE_MIN_FINAL_SCORE):.0f}"
-                    "（顺延及格线；算不出来按不及格处理 ⇒ 席位轮空、留现金）",
+                    ((f"最终分 > {float(_SUBSTITUTE_MIN_FINAL_SCORE):.0f}"
+                      "（顺延及格线；算不出来按不及格处理 ⇒ 席位轮空、留现金）")
+                     if _SUBSTITUTE_MIN_FINAL_SCORE is not None
+                     else "最终分闸门**停用**（阈值 = None ⇒ 只给变异反证用）"),
                     "与已入选集合及被否决者均不同族（**替换纪律**："
                     "否则「否决一只银行 ETF、换来另一只银行 ETF」⇒ 否决形同虚设）",
                     "与已入选集合不构成规则层冲突对",
-                    f"与**全部**被 TA 否决标的的成分重叠度 < "
-                    f"{float(_SUBSTITUTE_REJECTED_OVERLAP_THRESH):.0%}"
-                    "（高重合排除：否则「前门否决、后门买进」）",
+                    (f"与**全部**被 TA 否决标的的成分重叠度 < "
+                     f"{float(_SUBSTITUTE_REJECTED_OVERLAP_THRESH):.0%}"
+                     "（高重合排除：否则「前门否决、后门买进」）"
+                     if _SUBSTITUTE_REJECTED_OVERLAP_THRESH is not None
+                     else "高重合排除闸门**停用**（阈值 = None ⇒ 只给变异反证用）"),
                 ]
                 if _max_per_theme > 0:
                     _sub_cond.append(f"该族未达生效同族上限（{int(_max_per_theme)}）")
@@ -3308,8 +3391,15 @@ def apply_ta_screening(
                     "（本轮生效的权益上限）⇒ **不补位**（宁缺毋滥，避免多出一席、权益超配）"
                 )
             continue
-        _sub_reason = (f"🛡️ TA 合规筛选**顺延补位**（替补被否决的 {code_rej} {name_rej}；"
-                       "目标权重沿用被否决者，保持等权口径）")
+        #: 🔴 2026-12-02：被剔除的席位有两种来源（TA 否决 / 分散闸门）⇒ 理由文案不许混用
+        _is_div_drop = bool(a.get("diversity_dropped"))
+        _sub_reason = (
+            (f"🔴 分散闸门**顺延补位**（替补被分散闸门剔除的 {code_rej} {name_rej}；"
+             "目标权重沿用被剔除者，保持等权口径）")
+            if _is_div_drop else
+            (f"🛡️ TA 合规筛选**顺延补位**（替补被否决的 {code_rej} {name_rej}；"
+             "目标权重沿用被否决者，保持等权口径）")
+        )
         if _existing_pos is None:
             kept.append({
                 "code": code,
@@ -3438,6 +3528,37 @@ def apply_ta_screening(
         # 🔴 被否决的标的**若本来就在持仓里** ⇒ 只剔除候选、**不动持仓**
         "held_not_touched": bool(rejected_codes & held),
         "screen_note": screen_note,
+        # 🔴 2026-12-02（分散闸门）：**如实披露**（阈值 / 被剔除的席位 / 持仓间冲突）
+        #    ⇒ 读者必须能在交付件上直接看到「为什么这只没进组合」。
+        "diversity_gate": {
+            "enabled": bool(C.DIVERSITY_GATE_ENABLED),
+            "thresholds": {
+                "overlap": float(C.DIVERSITY_OVERLAP_THRESHOLD),
+                "corr": float(C.DIVERSITY_CORR_THRESHOLD),
+                "corr_window": int(C.DIVERSITY_CORR_WINDOW),
+            },
+            "dropped": [
+                {
+                    "code": str(a.get("code") or "").zfill(6),
+                    "name": _official_name(
+                        str(a.get("code") or "").zfill(6), official,
+                        a.get("name") or name_map.get(str(a.get("code") or "").zfill(6)) or ""),
+                    "reason": str(a.get("diversity_reason") or ""),
+                    "conflict_with": a.get("diversity_conflict_with"),
+                    "kind": a.get("diversity_kind"),
+                }
+                for a in _div_dropped_rows
+            ],
+            "held_conflicts": list(_div_result.get("held_conflicts") or []),
+            "n_pairs": len(_div_pairs),
+            "note": (
+                "🔴 分散闸门（2026-12-02 用户拍板）：穿透成分重叠度 > "
+                f"{float(C.DIVERSITY_OVERLAP_THRESHOLD):.0%} **或** "
+                f"corr{int(C.DIVERSITY_CORR_WINDOW)} > {float(C.DIVERSITY_CORR_THRESHOLD):.2f}"
+                " ⇒ **高相关的两只 ETF 不许同时入选**"
+                "（只约束新买入；持仓席优先、不被动清仓）"
+            ),
+        },
         # 🔴 2026-11-11（缺陷 A）：**被否决且在持仓**的代码列表（便于审计）
         #    ⇒ 它们在计划里各占一行「维持」（目标权重 = 当前权重），不进买卖挂单。
         "orphaned_holdings": orphan_codes,

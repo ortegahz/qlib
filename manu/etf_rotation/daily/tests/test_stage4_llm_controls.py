@@ -11,7 +11,7 @@
 4. `reasoning_effort` 非空 ⇒ 子进程 env 里出现 `TRADINGAGENTS_REASONING_EFFORT`；
    `_env_with_dotenv` 的**合并顺序** = `.env` < 进程 env < 显式 overrides；
 5. 🔴 账户口径修复：`account_state.write_account_json` 导出的 JSON **必含**
-   现金 / 总资产 / 持仓（代码 · 股数 · 成本），且**只含实盘唯一底仓 512800**
+   现金 / 总资产 / 持仓（代码 · 股数 · 成本），且**只含实盘持仓**（🔴 12-02 收盘口径＝**双持仓**：`512800` 7,700 ＋ `512890` 4,200 ⇒ 单持仓断言已过期）
    ⇒ `run_tradingagents._account_positions` 映射出的持仓**不是**研究链那 5 只。
 """
 from __future__ import annotations
@@ -182,11 +182,15 @@ def test_write_account_json_contains_cash_total_assets_positions(tmp_path):
 
 
 def test_write_account_json_has_only_live_position(tmp_path):
-    """🔴 实盘口径**只有 512800**（159929/512690/513330/513770 已清仓 ⇒ 不许出现在持仓里）。"""
+    """🔴 实盘口径**只有在保的两只**（512800 底仓 ＋ 512890 新买入）；
+    159929/512690/513330/513770 已清仓 ⇒ 不许出现在持仓里。
+
+    🔴 2026-12-02 换口径（用户收盘持仓页截图）：持仓从**一只**变**两只**。
+    """
     out = account_state.write_account_json(tmp_path / "account_context.json")
     payload = json.loads(out.read_text(encoding="utf-8"))
     codes = {str(p["code"]) for p in payload["positions"]}
-    assert codes == {"512800"}
+    assert codes == {DC.PRIMARY_HOLDING_CODE, DC.SECOND_HOLDING_CODE}
     cleared = {str(p["code"]) for p in payload["cleared_positions"]}
     assert cleared == {"159929", "512690", "513330", "513770"}
 
@@ -208,11 +212,21 @@ def test_account_positions_maps_cost_to_average_price(tmp_path):
     payload = json.loads(out.read_text(encoding="utf-8"))
     positions = TA._account_positions(payload)
 
-    assert len(positions) == 1
-    assert positions[0]["ticker"] == "512800"
-    assert positions[0]["quantity"] == pytest.approx(7700.0)
-    expected_cost_price = float(payload["positions"][0]["cost"]) / 7700.0
-    assert positions[0]["average_price"] == pytest.approx(expected_cost_price)
+    #: 🔴 2026-12-02（双持仓）：两只都要映射，且逐只的 `average_price` = 总成本 ÷ 股数
+    assert len(positions) == 2
+    by_ticker = {p["ticker"]: p for p in positions}
+    assert set(by_ticker) == {DC.PRIMARY_HOLDING_CODE, DC.SECOND_HOLDING_CODE}
+    assert by_ticker[DC.PRIMARY_HOLDING_CODE]["quantity"] == pytest.approx(
+        float(DC.PRIMARY_HOLDING_SHARES)
+    )
+    assert by_ticker[DC.SECOND_HOLDING_CODE]["quantity"] == pytest.approx(
+        float(DC.SECOND_HOLDING_SHARES)
+    )
+    for src in payload["positions"]:
+        expected_cost_price = float(src["cost"]) / float(src["shares"])
+        assert by_ticker[str(src["code"])]["average_price"] == pytest.approx(
+            expected_cost_price
+        )
 
 
 def test_account_positions_is_not_research_chain_five_positions(tmp_path):
@@ -220,7 +234,8 @@ def test_account_positions_is_not_research_chain_five_positions(tmp_path):
     out = account_state.write_account_json(tmp_path / "account_context.json")
     payload = json.loads(out.read_text(encoding="utf-8"))
     tickers = {p["ticker"] for p in TA._account_positions(payload)}
-    assert tickers == {"512800"}
+    #: 🔴 2026-12-02（双持仓）：在保的是 512800 ＋ 512890，**仍不是**研究链那 5 只
+    assert tickers == {DC.PRIMARY_HOLDING_CODE, DC.SECOND_HOLDING_CODE}
     assert "159929" not in tickers and "512690" not in tickers
 
 
@@ -332,7 +347,15 @@ def test_stage4_call_passes_account_json(tmp_path, monkeypatch):
     assert acct_path.exists(), "账户 JSON 必须已落盘"
     payload = json.loads(acct_path.read_text(encoding="utf-8"))
     assert payload["cash"] == pytest.approx(DC.CASH)
-    assert {str(p["code"]) for p in payload["positions"]} == {"512800"}
+    # 🔴 2026-12-02 双持仓口径：`512800` 底仓 ＋ `512890` 新买入（当日 T+1 未解禁）
+    positions = {str(p["code"]): p for p in payload["positions"]}
+    assert set(positions) == {DC.PRIMARY_HOLDING_CODE, DC.SECOND_HOLDING_CODE}
+    assert positions[DC.PRIMARY_HOLDING_CODE]["shares"] == pytest.approx(
+        float(DC.PRIMARY_HOLDING_SHARES)
+    )
+    assert positions[DC.SECOND_HOLDING_CODE]["shares"] == pytest.approx(
+        float(DC.SECOND_HOLDING_SHARES)
+    )
 
 
 def test_stage4_call_timeout_is_5400_by_default(tmp_path, monkeypatch):

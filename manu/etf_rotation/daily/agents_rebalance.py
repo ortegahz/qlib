@@ -356,7 +356,11 @@ def _account_block(account: dict) -> tuple[dict, list[str]]:
 
 
 def _primary_holding(account: dict) -> dict:
-    """从账户里取唯一持仓（``PRIMARY_HOLDING_CODE``）的持仓事实。"""
+    """从账户里取**底仓**（``PRIMARY_HOLDING_CODE``）的持仓事实。
+
+    🔴 2026-12-02 起账户**有两只持仓**（512800 底仓 ＋ 512890 新买入）⇒
+    本函数只取**底仓**那一行（MA60 急跌刹车 / 紧急避险盯的是底仓，不是全部持仓）。
+    """
     code = DC.PRIMARY_HOLDING_CODE
     for pos in account.get("positions") or []:
         if str(pos.get("code", "")).strip().zfill(6) == code:
@@ -375,20 +379,24 @@ def _primary_holding(account: dict) -> dict:
                 "market_value": _f(pos.get("market_value")),
                 "pnl_pct": _f(pos.get("pnl_pct")),
             }
+    #: 🔴 2026-12-02（双持仓）：fallback **不许**把「账户全部证券市值」记到**底仓**头上
+    #: ⇒ 按底仓自己的股数 × 现价算（口径与 `account_state` 逐字一致）。
+    _fb_shares = _i(DC.PRIMARY_HOLDING_SHARES)
+    _fb_price = _f(DC.PRIMARY_HOLDING_PRICE)
     return {
         "code": code,
         "name": DC.PRIMARY_HOLDING_NAME,
-        "shares": _i(DC.PRIMARY_HOLDING_SHARES),
+        "shares": _fb_shares,
         "cost_price": _f(DC.PRIMARY_HOLDING_COST),
-        "price": None,
-        "market_value": _f(DC.MARKET_VALUE),
+        "price": _fb_price,
+        "market_value": (_fb_shares * _fb_price) if (_fb_price is not None) else None,
         "pnl_pct": None,
     }
 
 
 def _check_holding_discipline(*, asof: str, prices_csv: str | Path | None,
                               account: Any, notes: list[str]) -> dict:
-    """**持仓纪律检查**：唯一持仓的现价 vs MA60（安全垫）。
+    """**持仓纪律检查**：**底仓**的现价 vs MA60（安全垫）。
 
     🔴 为什么保留这一步：旧形态里这条检查住在「日常巡检」路径 ⇒ 该路径被
     废除后它会**一起消失** ⇒ 唯一持仓的止损纪律就没人守了。
@@ -1406,7 +1414,7 @@ def run_pipeline(*, asof: object = None, snapshot: Any = None,
     notes.append(
         f"✅ 阶段 4 账户上下文（实盘口径）已导出：{account_json_path}"
         f"（总资产 {DC.TOTAL_ASSETS} 元 / 现金 {DC.CASH} 元 / "
-        f"唯一底仓 {DC.PRIMARY_HOLDING_CODE} {DC.PRIMARY_HOLDING_SHARES} 股）"
+        f"底仓 {DC.PRIMARY_HOLDING_CODE} {DC.PRIMARY_HOLDING_SHARES} 股）"
     )
     account_summary = account_state.account_summary()
     holdings_arg = _holdings_arg(account_summary)
@@ -2662,6 +2670,70 @@ def build_execution_card(*, actions: list[dict] | None = None, account: Any = No
             "⇒ 本轮权益**只能用到这个比例**；目标席位建不满的部分**归现金躺平**"
             "（不为了凑满目标而超配）"
         )
+
+    # 🔴 2026-12-02（用户复盘发现）：**分散闸门的处置结果必须上卡** ——
+    #    规则层（`final_rebalance_plan.py`）把「被闸门剔除的席位」如实写进
+    #    `plan_json["ta_screening"]["diversity_gate"]`（`dropped[]` ＋ `thresholds`），
+    #    但执行卡**只字未提** ⇒ 用户读卡时看不到「为什么红利 ETF 消失了」。
+    #    ⇒ 这里只做**披露层接线**：把闸门处置**如实搬运**到 `warnings`
+    #      （代码 / 名称 / 冲突对象 / 判定依据 / 阈值 / 闸门边界）
+    #      ⇒ **不碰** orders / post_trade / cash_flow / account 等任何决策与数值字段。
+    #    ⚠️ 容错：闸门块缺失 / None / 结构异常 ⇒ **不披露**（不抛错、不伪造）。
+    #    ⚠️ `dropped` 为空 ⇒ **不许**恒定套话（不许出现「本轮无人被剔除」之类的话）。
+    _div_gate: dict = {}
+    if isinstance(plan_json, dict):
+        _ta_screening = plan_json.get("ta_screening")
+        if isinstance(_ta_screening, dict):
+            _raw_gate = _ta_screening.get("diversity_gate")
+            if isinstance(_raw_gate, dict):
+                _div_gate = _raw_gate
+    _div_dropped = _div_gate.get("dropped")
+    if isinstance(_div_dropped, list):
+        _div_thr_raw = _div_gate.get("thresholds")
+        _div_thr: dict = _div_thr_raw if isinstance(_div_thr_raw, dict) else {}
+        _div_items: list[str] = []
+        for _d in _div_dropped:
+            if not isinstance(_d, dict):
+                continue
+            _code = str(_d.get("code") or "").strip()
+            _name = str(_d.get("name") or "").strip()
+            if not _code and not _name:
+                continue
+            #: 🔴 缺什么就**点名缺什么**（**不许编造**代码/名称/冲突对象）
+            if not _code:
+                _label = f"（代码缺失）{_name}"
+            elif not _name:
+                _label = f"{_code}（名称缺失）"
+            else:
+                _label = f"{_code} {_name}"
+            _cf = str(_d.get("conflict_with") or "").strip()
+            _kind = str(_d.get("kind") or "").strip()
+            _reason = str(_d.get("reason") or "").strip()
+            _seg = [f"{_label}"]
+            _seg.append(f"与已入选的 {_cf} 冲突" if _cf else "（闸门未点名冲突对象）")
+            if _kind == "unverifiable":
+                _seg.append(
+                    "**不可核验**（成分权重/相关性都查不到）"
+                    " ⇒ 新开仓候选**不放行**（fail-closed）"
+                )
+            if _reason:
+                _seg.append(f"依据：{_reason}")
+            _div_items.append("；".join(_seg))
+        if _div_items:
+            _thr_parts: list[str] = []
+            _ov_thr = _f(_div_thr.get("overlap"))
+            _corr_thr = _f(_div_thr.get("corr"))
+            _win = _i(_div_thr.get("corr_window"))
+            if _ov_thr is not None:
+                _thr_parts.append(f"穿透成分重叠度 > {_ov_thr:.0%}")
+            if _corr_thr is not None:
+                _thr_parts.append(f"corr{'' if _win is None else _win} > {_corr_thr:.2f}")
+            warnings.append(
+                f"🔴 **分散闸门**：本轮剔除 {len(_div_items)} 只"
+                f"（高相关的两只 ETF **不许同时入选**）⇒ " + "；".join(_div_items)
+                + (("｜阈值：" + " 或 ".join(_thr_parts)) if _thr_parts else "")
+                + "｜闸门边界：**只约束新买入**（持仓席优先、**不被动清仓**）"
+            )
     card = {
         "asof": run_paths.normalize_date(asof),
         "execution_date": run_paths.normalize_date(execution_date),

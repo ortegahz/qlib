@@ -199,6 +199,80 @@ python manu/tools/v2_freeze_from_walkforward.py \
 | `../tools/v2_val_cadence_probe.py` | **cadence 逐档**探针（历史留档：2026-11-17 那轮 240 trial 的换手/调仓次数） |
 | `../tools/v2_val_ma_sweep.py` | **MA 窗口**二次扫（与 cadence 强耦合 ⇒ 固定第一轮结果后才可混冻） |
 
+## 🔴 分散闸门 OOS A/B 探针（`--threshold-grid` 阈值成组对照）
+
+**探针脚本**：`manu/etf_rotation/probes/probe_diversity_oos_ab.py`
+（闸门开 vs 闸门关 · 5 折滚动前推 OOS A/B 对照；🔴 只 import 生产件、
+**不重写回测 / 不重写指标**，生产件一律只读）。
+
+### `--threshold-grid` 用法（argparse 真实参数）
+
+| 参数 | 默认值 | 含义 |
+| --- | --- | --- |
+| `--threshold-grid` | `""`（空 ⇒ 只跑 `config.DIVERSITY_*` 默认阈值那一组） | **阈值成组对照**，格式 `ov/corr/win[,ov/corr/win...]` |
+| `--out-dir` | `""`（空 ⇒ 自动落 `/mnt/data/siping/runs/etf_rotation_results/diversity_oos_ab_<YYYYmmddTHHMMSS>/`） | 产物目录 |
+| `--panel-csv` | `""`（空 ⇒ 依次试脚本内置的两个面板候选） | 行情面板（逗号分隔候选，**按顺序试**） |
+| `--gate-price-panels` | `prod_2020plus,ext_2018` | 闸门用的行情面板候选 |
+| `--refill-depth` | `30` | 顺延补位时最多取多少个候选 |
+
+- **格式**：`ov/corr/win` 三段（`/` 分隔），多组之间用 `,` 分隔；`ov` = 穿透成分重叠度阈值
+  （浮点）、`corr` = 相关系数阈值（浮点）、`win` = 相关系数回看窗口（整数交易日）。
+- **示例**（argparse help 原文）：`--threshold-grid "0.20/0.75/60,0.20/1.01/60"`。
+- **格式错**（段数 ≠ 3）⇒ 脚本直接 `SystemExit`，原文
+  `--threshold-grid 格式错：{spec!r}（应为 ov/corr/win）`。
+- **落盘标签**：每组阈值在产物里标成 `ov<ov>g_c<corr>g_w<win>`（如 `ov0.2_c0.75_w60`）；
+  不传 `--threshold-grid` 时那一组叫 `default`。
+- 🔴 **只做敏感性分析**：生产阈值仍以 `config.DIVERSITY_*` 为**唯一事实源**，
+  本参数仅供本探针**旁路覆盖**，结果**逐行落盘标明阈值**。
+- ⚠ `legacy_asc`（缺陷态复现）臂**只在默认阈值**上跑 ⇒ 一旦传了 `--threshold-grid`，
+  该臂**不再**跑（脚本刻意不占额外机时）。
+
+### 产物落盘位置与各 csv 含义
+
+**落盘位置**：`/mnt/data/siping/runs/etf_rotation_results/diversity_oos_ab_<YYYYmmddTHHMMSS>/`
+（`--out-dir` 可改；🔴 **不许写 `/tmp`**）。
+
+| 产物 | 含义 |
+| --- | --- |
+| `ab_summary.csv` | **每臂一行**：OOS 汇总（年化 / 回撤 / Sharpe / 换手 / 单边换手 / 超额 / RankIC / 持仓数）＋ `threshold_label` / `overlap_thresh` / `corr_thresh` / `corr_window` / `gate_price_panel` / `order_mode` / `refill` |
+| `ab_per_fold.csv` | **每臂 × 每折一行**：折号 / 年份 / 年化 / 回撤 / 换手 / 单边换手 / 调仓次数 / 持仓数 |
+| `gate_triggers.csv` | **闸门逐条触发记录**：日期 / 被拦标的 / 与谁冲突 / 冲突类型 / 权重重叠度 / 相关系数 / 原因（顺延补位另记 `kind=refill_in`） |
+| `gate_holdings_stats.csv` | **逐日闸门持仓统计**：基准持仓数 / 闸门后保留数 / 被剔除数 / 保留与剔除清单 |
+| `panel_attempts.csv` | **行情面板候选的尝试记录**：试了哪个面板、是否复现冻结件基准、逐项差 |
+| `ab_summary.json` | 同 `ab_summary.csv` ＋ 冻结件基准、实际采用面板、生产阈值（`config.DIVERSITY_*`） |
+
+🔴 **口径自证（脚本内建）**：闸门关臂的 OOS 指标必须与冻结件
+`v2/_walkforward_ext2018/oos_grid.csv` 冠军臂（`pure_E_native,hold_buffer=2,gate=off`）
+**逐项对上** ⇒ 对不上 = 口径漂移 ⇒ **直接停、不许往下做**
+（此时只落 `panel_attempts.csv`，退出码 `2`，不产出结论）。
+
+### 一条可复制的完整命令（🔴 执行机 = 服务器 `192.168.99.40`）
+
+```bash
+# 执行机 = 服务器 192.168.99.40（ssh 端口 32222；本机必须 -F /dev/null）
+ssh -F /dev/null -p 32222 huangzhe@192.168.99.40
+cd /tmp/pycharm_project_3b68a403
+export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 NUMEXPR_NUM_THREADS=4
+export PYTHONHASHSEED=0
+/home/huangzhe/anaconda3/envs/ql/bin/python manu/etf_rotation/probes/probe_diversity_oos_ab.py \
+    --threshold-grid "0.20/0.75/60,0.20/1.01/60" \
+    --out-dir /mnt/data/siping/runs/etf_rotation_results/diversity_oos_ab_$(date +%Y%m%dT%H%M%S)
+```
+
+> 📌 服务器上的重活**必须用 `setsid nohup` 脱离 SSH 会话**（否则 SSH 断开即死），
+> 日志落在 `/mnt/data/`（`manu/memory/rules.md` §十）。
+
+### 🔴 口径警告：**这是重活，只能在服务器跑**
+
+本探针依赖 `/mnt/data` 上的**真实数据**（行情面板 / 成分权重 / 冻结件
+`v2/_walkforward_ext2018`）与 **V2 冻结件** ⇒ 属**重活** ⇒
+**必须**在服务器 `192.168.99.40` 上跑（依据 `manu/AGENTS.md` §铁律十「算力归属」：
+重活一律上服务器，host 只做编辑 / 抽检 / 文档）。
+**本地跑不出结果**：脚本里的数据与产物路径**硬编码在 `/mnt/data/...`**，
+而本机 `/mnt/data` **不存在**（本机只有**只读** SSHFS 镜像 `/home/manu/mnt/data`）
+⇒ 本地跑只会得到缺数据的假失败；且本地**不得**擅自启动回测等重活
+（`manu/AGENTS.md` §铁律一）。
+
 ## 🔴 已知局限（如实披露，不掩盖）
 
 1. **历史真实成分股/权重不可得**：akshare `fund_etf_holdings_tx` / `fund_etf_pcf`

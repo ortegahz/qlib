@@ -231,6 +231,10 @@ def test_账户披露_证券仓位百分比由代码算出_不是写死() -> Non
     ⇒ 现在由代码算出；本条把**算出来的口径**钉死。
     🔴 2026-12-01 收盘换口径（用户 17:03 截图：现价 0.906 / 市值 6,976.20 / 可用 23,374.49 /
     总资产 30,350.69 / 券商仓位 22.98%）⇒ 期望值随**用户新口径**同步换版（不是放宽断言）。
+    🔴 **2026-12-02 再次换口径**（用户 16:59 持仓页截图 · **双持仓**）：`512800` 7,700 股 ＋
+    `512890` 4,200 股 ⇒ 证券市值 **12,165.30** / 可用现金 **18,144.97** / 总资产 **30,310.27**
+    / 券商仓位 **40.13%** ⇒ 实算 **40.1359%**（差 **0.0059pp**）。
+    ⇒ 12-01 那份口径（6,976.20 / 30,350.69 / 22.9853%）**整体作废**，不许复活。
     """
     try:
         import pandas  # noqa: F401
@@ -239,19 +243,24 @@ def test_账户披露_证券仓位百分比由代码算出_不是写死() -> Non
 
     import account_state  # noqa: PLC0415 —— 延迟导入（account_state 依赖 pandas）
 
-    # 输入（用户 11-30 截图原话）不许漂移
-    assert account_state.SEC_MARKET_VALUE == 6976.20
-    assert account_state.SEC_TOTAL_ASSETS == 30350.69
-    # 实算口径：22.9853%；与券商显示 22.98% 的残差：0.0053pp（**只记不抹平**）
-    assert f"{account_state.SEC_WEIGHT * 100:.4f}%" == "22.9853%"
-    assert f"{account_state.SEC_WEIGHT_GAP_PP:.4f}" == "0.0053"
+    # 输入（用户 12-02 收盘持仓页截图原话）不许漂移
+    assert account_state.SEC_MARKET_VALUE == 12165.30
+    assert account_state.SEC_TOTAL_ASSETS == 30310.27
+    # 实算口径：40.1359%；与券商显示 40.13% 的残差：0.0059pp（**只记不抹平**）
+    assert f"{account_state.SEC_WEIGHT * 100:.4f}%" == "40.1359%"
+    assert f"{account_state.SEC_WEIGHT_GAP_PP:.4f}" == "0.0059"
 
     note = account_state.DISCREPANCY_NOTE
-    assert "22.9853%" in note
-    assert "0.0053pp" in note
-    assert "22.98%" in note
+    assert "40.1359%" in note
+    assert "0.0059pp" in note
+    assert "40.13%" in note
     assert "截断口径" in note
     # 老口径（写死的错值）不许复活
     assert "22.9054" not in note
     assert "0.0054pp" not in note
     assert "22.9054" not in (account_state.__doc__ or "")
+    # 🔴 12-01 那份口径随 12-02 换版整体作废（不是被抹平，是被新的一份自洽快照取代）
+    assert "22.9853" not in note
+    assert "0.0053pp" not in note
+    assert "6976.20" not in note
+    assert "30350.69" not in note

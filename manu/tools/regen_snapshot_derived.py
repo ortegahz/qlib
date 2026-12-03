@@ -162,6 +162,12 @@ def _build_execution_card(*, asof: str, node: dict, plan: dict, account: dict,
     """
     exec_date, silent_defense, note = _resolve_calendar_gate(
         asof=asof, node=node, card=old_card)
+    #: 🔴 2026-12-03：单只标的**金额上限**必须按**快照自带的账户口径**缩放。
+    #:    生产链不传 ``max_amount`` ⇒ 落 ``DC.MAX_POSITION_AMOUNT``（＝ 0.20 × **现役**总资产，
+    #:    import 时求值）⇒ 历史快照被重渲时会套用**今天**的账户口径 ⇒ 卡内约束漂移
+    #:    （实测 6,070.14 → 6,062.05，差 8.09 元 ⇒ 卡 md5 变 ⇒ 交付件不可复现）。
+    #:    ⇒ 这里按**同一条规则**（`MAX_SINGLE_WEIGHT` × 快照总资产）重算，口径与生产同源。
+    max_amt = round(float(DC.MAX_SINGLE_WEIGHT) * float(account["total_assets"]), 2)
     card = AR.build_execution_card(
         actions=node.get("actions") or [],
         account=account,
@@ -169,6 +175,7 @@ def _build_execution_card(*, asof: str, node: dict, plan: dict, account: dict,
         execution_date=exec_date,
         node_json=node,
         plan_json=plan,
+        max_amount=max_amt,
         live_trade=bool(live_trade),
         node_reprice_ok=True,
         node_reprice_error="",
@@ -252,6 +259,42 @@ def _render(result: dict, *, account: dict, asof: str) -> str:
                                     live_trade=bool(result.get("live_trade")))
 
 
+def _load_account(snap_dir: Path) -> dict:
+    """账户口径**必须取自快照自身**（`account_context.json`），不许用现役 `account_state`。
+
+    🔴 2026-12-03 实测事故（口径漂移 ⇒ 卡被重渲成超限卡）：
+    重渲工具直接取现役模块 ⇒ 12-01 的卡被按 **12-02 收盘的双持仓账户**重渲 ⇒
+    卡内 `post_trade.equity_amount` 从 **10,535.60（34.71%，合规）**漂到
+    **15,747.80（51.96%，超 35% 上限）**，而**决策一腿没变** ⇒ 交付件不可复现。
+    ⇒ 现役模块只作**兜底**（老快照没有 `account_context.json` 时才用）。
+    """
+    ctx_path = snap_dir / "account_context.json"
+    if not ctx_path.is_file():
+        return account_state.account_summary()
+    ctx = _read_json(ctx_path)
+    positions = [dict(p) for p in ctx.get("positions", [])]
+    total_assets = float(ctx["total_assets"])
+    market_value = float(ctx["market_value"])
+    cash = float(ctx["cash"])
+    total_cost = sum(float(p.get("cost") or 0.0) for p in positions)
+    total_pnl = sum(float(p.get("pnl") or 0.0) for p in positions)
+    return {
+        "snapshot_date": ctx.get("snapshot_date"),
+        "total_assets": total_assets,
+        "cash": cash,
+        "market_value": market_value,
+        "cash_weight": cash / total_assets if total_assets else float("nan"),
+        "market_value_weight": market_value / total_assets if total_assets else float("nan"),
+        "n_positions": len(positions),
+        "total_cost": total_cost,
+        "total_pnl": total_pnl,
+        "total_pnl_pct": total_pnl / total_cost if total_cost else float("nan"),
+        "positions": positions,
+        "cleared_positions": [dict(p) for p in ctx.get("cleared_positions", [])],
+        "discrepancy_note": ctx.get("discrepancy_note", ""),
+    }
+
+
 # --------------------------------------------------------------------- 主流程
 
 
@@ -283,7 +326,9 @@ def main(argv: list[str] | None = None) -> int:
     plan = _read_json(snap_dir / "final_rebalance_plan.json")
     node = _read_json(snap_dir / f"node_reprice_{stamp}.json")
     card = _read_json(snap_dir / f"execution_card_{stamp}.json")
-    account = account_state.account_summary()
+    account = _load_account(snap_dir)
+    #: 🔴 2026-12-03：实盘标记（快照身份）⇒ 决定「券商实测费率」是否披露。
+    live_trade = bool(manifest.get("live_trade", False))
 
     # ---- 步骤 0：自验证（用旧产物重渲 ⇒ 必须与盘上那份逐字节相等）---------
     analysis = _resolve_analysis(snap_dir, asof)
@@ -335,11 +380,22 @@ def main(argv: list[str] | None = None) -> int:
         "--plan", str(snap_dir / "final_rebalance_plan.json"),
         "--prices", str(prices),
         "--account", str(account_csv),
-        "--cash", f"{DC.CASH}",
-        "--total-assets", f"{DC.TOTAL_ASSETS}",
+        # 🔴 2026-12-03：现金/总资产**取自快照自带账户口径**，不许用现役 `DC.*`
+        # （否则历史快照会被按今天的账户口径重渲 ⇒ 卡内权益漂移 ⇒ 交付件不可复现）
+        "--cash", f"{account['cash']}",
+        "--total-assets", f"{account['total_assets']}",
         "--total-assets-basis", "plan",
         "--out-dir", str(snap_dir),
     ]
+    #: 🔴 2026-12-03：**实盘态**必须把**券商实测费率**传进节点重算（与生产链同源）。
+    #:    生产链 `agents_rebalance`（实盘分支）会追加 ``--live-commission-rate/--live-min-commission``
+    #:    ⇒ 卡上才有「实盘下单口径（券商实测）」披露；工具漏传 ⇒ 重渲的卡**丢这条披露**
+    #:    （实测：权威卡 warnings[6] 有、工具重渲卡没有）⇒ 费率口径又退回回测冻结参数。
+    if live_trade:
+        node_cmd += [
+            "--live-commission-rate", f"{DC.COMMISSION_RATE}",
+            "--live-min-commission", f"{DC.MIN_COMMISSION}",
+        ]
     print("▶ 2/4 reprice_node_day.py …")
     _run(node_cmd)
 
@@ -355,7 +411,7 @@ def main(argv: list[str] | None = None) -> int:
     #:       ``order_enabled=True`` 的卡**（2026-11-30 实盘批次事故同类）。
     new_card, gate_note = _build_execution_card(
         asof=asof, node=node, plan=plan, account=account, old_card=card,
-        live_trade=bool(manifest.get("live_trade", False)),
+        live_trade=live_trade,
     )
     print(gate_note)
     card_path = AR.persist_execution_card(new_card, snap_dir, asof)
@@ -379,8 +435,14 @@ def main(argv: list[str] | None = None) -> int:
             _created_at = datetime.fromisoformat(_raw_created)
         except ValueError:
             _created_at = None
+    #: 🔴 2026-12-03：manifest **必须落进「目标目录」自己**。
+    #:    旧写法 `Snapshot(snap_dir.parent, run_id=manifest["run_id"])` ⇒ path = 根/原 run_id
+    #:    ⇒ **写进了基线目录**（`20261202_085904`）⇒ 重渲一个复制目录会**篡改基线 run 的 manifest**
+    #:    （实测：基线 finalized_at 被改成 12-03 09:43:28 ⇒ 发布同步闸门误把基线当「最新交付」
+    #:    ⇒ 交付面与快照真值判红）。⇒ 这里用**目标目录名**当 run_id ⇒ path == 目标目录 ✔
+    #:    （manifest 的 artifacts/snapshot_path 也随之描述自己 ⇒ 自洽）。
     snap = snap_mod.Snapshot(snap_dir.parent, asof=asof,
-                             run_id=str(manifest.get("run_id") or snap_dir.name),
+                             run_id=snap_dir.name,
                              live_trade=bool(manifest.get("live_trade", False)),
                              #: 🔴 2026-11-23：**派生层重生成不得改写快照的「创建时刻」**
                              #:    （`created_at` 是快照**身份**的一部分 ⇒ 重生成只该刷新

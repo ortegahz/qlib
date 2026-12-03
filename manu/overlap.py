@@ -67,6 +67,24 @@ def _normalize_holdings(holdings: pd.DataFrame | None) -> pd.DataFrame:
             df[src].map(lambda c: to_qlib_instrument(c)) if src else ""
         )
     df["instrument"] = df["instrument"].astype(str)
+    #: 🔴 2026-12-02（分散闸门配套修复）：**丢弃归一不出 instrument 的行**。
+    #:
+    #:    境外/商品成分（`holding_type == "other"`，如 AAPL/NVDA/MSFT）⇒
+    #:    `to_qlib_instrument` 归一失败 ⇒ `instrument` = NaN ⇒
+    #:    旧口径 `astype(str)` 把它变成**字面量 "None"** ⇒ **33 只跨境/商品 ETF
+    #:    共享同一个伪成分** ⇒ 两两 `min(w)` 相加 ⇒ **凭空造出 1.0 的重叠度**
+    #:    （实测 159501 × 159502 伪重叠 = 1.0000，真实 = 0.0000）⇒
+    #:    闸门会**误判冲突**（把两只毫不相干的跨境 ETF 判成同一票）。
+    #:    ⇒ 现在把归一失败的行**剔掉** ⇒ 重叠度只由**真实可比成分**构成。
+    #:    ⚠️ A 股成分全部可归一 ⇒ **既有 A 股口径的判定逐位不变**。
+    #: ⚠️ **pandas 2.x 与 3.x 的 `astype(str)` 行为不同**：
+    #:    2.x 把 NaN ⇒ 字符串 `"nan"`；3.x（新的 str dtype）**保留 NaN 本体**。
+    #:    ⇒ 这里**不依赖 `astype(str)`** ⇒ 两种 pandas 下行为一致。
+    _instr = df["instrument"].astype(object)
+    _txt = _instr.where(~_instr.isna(), "")
+    _bad = _txt.map(str).str.strip().str.lower().isin({"", "none", "nan", "nat", "<na>"})
+    if _bad.any():
+        df = df.loc[~_bad].copy()
     return df
 
 

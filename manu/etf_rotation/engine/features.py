@@ -97,18 +97,27 @@ def compute_corr_matrix(
     codes: list[str],
     asof: pd.Timestamp,
     window: int,
+    fillna: bool = True,
 ) -> pd.DataFrame:
     """codes 之间的日收益相关系数矩阵（只用 asof 及之前的数据）。
 
     - 价格取 close，做 pct_change（**必须 fill_method=None**，不要用已废弃的默认前向填充）
     - 窗口 = asof 之前最后 window 个交易日
     - 样本不足 window/2 或收益率方差为 0 的对角/元素 ⇒ 相关性记为 0（不合并）
+      🔴 **2026-12-02（分散闸门）**：`fillna=False` ⇒ **保留 NaN** ⇒ 调用方能区分
+        「**真的不相关**」与「**样本不足、根本算不出来**」。
+        （闸门必须区分：样本不足 ⇒ **不可核验** ⇒ 新开仓 fail-closed；
+          若被填成 0.0 ⇒ 会被当成「相关性 0 ⇒ 不冲突」⇒ **fail-open**。）
+        ⚠️ 默认 `True` ⇒ **既有调用方（规则层）行为逐位不变**。
     - 返回 DataFrame(index=codes, columns=codes)
 
     🔴 无未来函数：先按 `date <= asof` 截断，再取窗口；asof 之后的价格一律不参与。
     """
     codes = [str(c) for c in codes]
-    out = pd.DataFrame(0.0, index=codes, columns=codes)
+    #: 🔴 2026-12-02（分散闸门）：`fillna=False` ⇒ 「**算不出来**」一律记 **NaN**
+    #:    （而不是 0.0）⇒ 调用方能把它与「**真的不相关**」区分开。
+    #:    ⚠️ 默认 `fillna=True` ⇒ 三个早退分支仍返回 **0.0** ⇒ 既有调用方行为不变。
+    out = pd.DataFrame(0.0 if fillna else float("nan"), index=codes, columns=codes)
     window = int(window)
     if prices is None or len(codes) == 0 or window < 2 or asof is None:
         return out
@@ -135,6 +144,8 @@ def compute_corr_matrix(
     corr = rets.corr(min_periods=min_obs)
     corr = corr.reindex(index=codes, columns=codes)
     # 样本不足（< window/2）或收益率方差为 0 ⇒ NaN ⇒ 记 0（= 不判为同主题）
+    if not fillna:
+        return corr
     return corr.fillna(0.0)
 
 

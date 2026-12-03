@@ -84,6 +84,11 @@ done
 # ---------- 排除项 ----------
 EXCLUDES=(--exclude='__pycache__/' --exclude='*.pyc' --exclude='.pytest_cache/'
           --exclude='.ipynb_checkpoints/' --exclude='*.swp' --exclude='.DS_Store'
+          # 🔴 2026-12-02：**ruff 缓存**也要排除 —— 它的内容键**依赖文件 mtime**
+          #    ⇒ 本地与服务器 rsync 后 mtime 不同 ⇒ 缓存键不同 ⇒ 同一份源码两侧缓存
+          #    字节不同 ⇒ md5 双侧比对报「不一致」⇒ **铁律三的判据失真**（假漂移）。
+          #    （`.gitignore` 已覆盖 `.ruff_cache/` ⇒ 不入库、不算交付件。）
+          --exclude='.ruff_cache/'
           # 🔴 manu/report/ **一律不推送**：报告的**真值在服务器**（流水线在服务器跑），
           #    host 上的那份是用 `manu/tools/pull_reports.sh` **拉回来**的 ⇒
           #    推送方向会把 host 的旧副本覆盖到服务器 ⇒ 丢报告。
@@ -104,6 +109,7 @@ md5_local() {
   ( cd "$SRC_REPO" && find "$rel" -type f \
       ! -path '*/__pycache__/*' ! -name '*.pyc' ! -path '*/.pytest_cache/*' \
       ! -path '*/.ipynb_checkpoints/*' ! -name '*.swp' ! -name '.DS_Store' \
+      ! -path '*/.ruff_cache/*' \
       ! -path 'manu/report/*' ! -path '*/manu/report/*' ! -path '*_backup*' \
       -print0 | LC_ALL=C sort -z | xargs -0 -r md5sum )
 }
@@ -141,6 +147,7 @@ for p in "${PATHS[@]}"; do
   remote_sum=$(ssh "${SSH_BASE[@]}" "$SSH_HOST" "cd '$REMOTE_ROOT' && find '$p' -type f \
       ! -path '*/__pycache__/*' ! -name '*.pyc' ! -path '*/.pytest_cache/*' \
       ! -path '*/.ipynb_checkpoints/*' ! -name '*.swp' ! -name '.DS_Store' \
+      ! -path '*/.ruff_cache/*' \
       ! -path 'manu/report/*' ! -path '*/manu/report/*' ! -path '*_backup*' \
       -print0 | LC_ALL=C sort -z | xargs -0 -r md5sum" 2>/dev/null | grep -vE 'WARNING|store now|openssh.com|hostfile_replace|update_known')
 
