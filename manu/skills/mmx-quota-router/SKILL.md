@@ -96,7 +96,7 @@ python3 $R autoswitch --dry-run       # 只判不落盘
 |:--|:--|:--|:--|
 | **L1 后台重活** | `delegate`（可带 `--fork`） | 路由器自己判（ultra 优先，触顶即 scale） | 每次派发时 |
 | **L2 新开会话** | `cx` 包装函数（已装进 `~/.bashrc`） | `select-provider` 实时判 | 每次开新 shell 时 |
-| **L3 默认 provider** | `~/.codex/config.toml` 的 `model_provider` | 人/脚本用 `use-provider` 改 | 需要时手动 |
+| **L3 默认 provider** | `~/.codex/config.toml` 的 `model_provider` | 人/脚本用 `use-provider` 改 | 需要时手动（**定时器已停用**） |
 
 🔴 **一条硬约束**：**Codex 在会话启动时读 config.toml，运行中的会话不会换 provider。**
 ⇒ L3 改默认值**只对之后新开的会话生效**；想让当前会话换号，必须**重开**。
@@ -112,7 +112,12 @@ ultra 5h 余量 59% ≤ 5%   ⇒ provider=minimax_scale   （实测：日志头 
 `--fork <SESSION_ID>`：用 `codex exec fork` 起后台 session，**带原会话上下文**（实测：fork 一个旧会话问它上下文里的事，能答对）。
 🔴 `codex exec fork` **没有** `-C/--cd` 与 `-s/--sandbox` ⇒ 工作目录靠进程 cwd、沙箱用 `-c sandbox_mode="workspace-write"` 传（已写进包装脚本）。
 
-## 3.6 ★ L3 自动化：systemd user timer（已装）
+## 3.6 ★ L3 自动化：systemd user timer（**本机已停用**，日常改用 `cx`）
+
+> 🔴 **当前状态：disabled + inactive**（2026-12-07 用户决定不用 L3，改为手动用 `cx` 起会话）。
+> 单元文件仍在 `~/.config/systemd/user/mmx-provider-autoswitch.{service,timer}`，**要重新开**：
+> `systemctl --user enable --now mmx-provider-autoswitch.timer`
+> **要彻底删掉**：先 `disable --now`，再删这两个文件，然后 `systemctl --user daemon-reload`。
 
 让 `/new` 也自动的办法 —— **每 5 分钟判一次余量，超限就翻默认 provider**：
 
