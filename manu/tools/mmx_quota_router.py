@@ -35,6 +35,8 @@ model_remains[] 每个 bucket 一条：
     python3 manu/tools/mmx_quota_router.py status
     python3 manu/tools/mmx_quota_router.py select-provider --threshold 5
     python3 manu/tools/mmx_quota_router.py delegate-ultra --task-file /tmp/ultra_task_x.md
+    python3 manu/tools/mmx_quota_router.py delegate --task-file /tmp/ultra_task_x.md --fork <SESSION_ID>
+    python3 manu/tools/mmx_quota_router.py watch --state /tmp/ultra_run_x.state.json --interval 30
     python3 manu/tools/mmx_quota_router.py poll --pid 12345 --log-path /tmp/ultra_run_x.log
 
 【退出码】0 = 成功；1 = 额度不足/被限频（可继续在主力账号上做）；2 = 用法或环境错误。
@@ -360,8 +362,60 @@ def _delegate(a, provider: str, ultra_iv, auto_selected: bool, reason: str) -> i
 
 
 # ---------------------------------------------------------------- poll
+def _proc_stat(pid: int):
+    """读 /proc/<pid>/stat → (ppid, pgrp, sid, state)；读不到返回 None。
+
+    comm 字段可能含空格和括号 ⇒ 从**最后一个** ')' 之后开始切。
+    """
+    try:
+        raw = Path("/proc/%d/stat" % pid).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    try:
+        rest = raw[raw.rindex(")") + 1:].split()
+        return int(rest[1]), int(rest[2]), int(rest[3]), rest[0]
+    except (ValueError, IndexError):
+        return None
+
+
+def collect_tree(pid: int) -> list:
+    """收集 pid 的**全部后代**（不含自身），按 /proc 的 ppid 链递归。
+
+    🔴 必须在杀父进程**之前**调用：父一死，后代就被 reparent 到 init，ppid 链就断了。
+    codex 的沙箱子进程（codex-linux-sandbox）会自己 setsid ⇒ 既不在包装脚本的
+    进程组里、也不在它的会话里，**只有 ppid 链能抓到它**。
+    """
+    children = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        p = int(entry)
+        st = _proc_stat(p)
+        if st is None:
+            continue
+        children.setdefault(st[0], []).append(p)
+    out = []
+    seen = {pid}
+    stack = [pid]
+    while stack:
+        cur = stack.pop()
+        for c in children.get(cur, ()):
+            if c not in seen:
+                seen.add(c)
+                out.append(c)
+                stack.append(c)
+    return out
+
+
 def proc_alive(pid: int, needle: str = "") -> bool:
-    """进程是否还活着。带 needle 时再核对 cmdline（防 pid 复用误判）。"""
+    """进程是否还活着。带 needle 时再核对 cmdline（防 pid 复用误判）。
+
+    僵尸（state=Z）算**已死**：它只是等着被回收，不会再烧 token。
+    """
     if not pid or pid <= 0:
         return False
     try:
@@ -370,6 +424,9 @@ def proc_alive(pid: int, needle: str = "") -> bool:
         return False
     except PermissionError:
         return True
+    st = _proc_stat(pid)
+    if st is None or st[3] == "Z":
+        return False
     if needle:
         try:
             cmdline = Path("/proc/%d/cmdline" % pid).read_bytes().replace(b"\x00", b" ").decode(
@@ -431,7 +488,10 @@ def cmd_poll(a) -> int:
         ultra_iv = None
 
     below = (not ultra_ok) or (ultra_iv is not None and ultra_iv <= a.threshold)
+    watch_doc = read_watch_result(state.get("state_path") or "")
     out = {
+        "watch": watch_doc or None,
+        "killed_by_watch": (watch_doc.get("event") == "killed") if watch_doc else False,
         "pid": pid, "alive": alive, "log_path": log_path,
         "exit_code": rc,
         "ultra_5h_remaining": ultra_iv,
@@ -442,9 +502,78 @@ def cmd_poll(a) -> int:
         "summary": summary[-4000:],
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
-    if rate_limited or (below and alive):
+    if out["killed_by_watch"] or rate_limited or (below and alive):
         return 1
     return 0
+
+
+def kill_group(pid: int, grace: float = 5.0) -> dict:
+    """终止后台派发的**整棵进程树**（包装脚本 + codex + 沙箱 + 工具命令）。
+
+    🔴 只 killpg 不够：codex 的沙箱子进程会自己 setsid 逃出进程组和会话，
+    包装脚本一死它就被 reparent 到 init，killpg 根本够不着 ⇒ 留下孤儿继续烧 ultra。
+    所以：先按 ppid 链抓后代快照，再对「进程组 + 每个后代 pid」一起发信号。
+    先 SIGTERM 给 grace 秒，仍存活再 SIGKILL（SIGKILL 前会再抓一次新增后代）。
+    """
+    import signal as _sig
+    if not pid or pid <= 0:
+        return {"killed": False, "error": "no pid"}
+    tree = collect_tree(pid)  # ① 先抓后代快照（父死后 ppid 链就断了）
+    targets = [pid] + tree
+    steps = []
+    for sgn, wait in ((_sig.SIGTERM, grace), (_sig.SIGKILL, 0.0)):
+        name = _sig.Signals(sgn).name
+        try:
+            os.killpg(pid, sgn)
+            steps.append("killpg:%s" % name)
+        except (ProcessLookupError, PermissionError):
+            pass
+        # ② 沙箱自建进程组 ⇒ 只能按 pid 逐个补刀
+        hit = 0
+        for t in targets:
+            try:
+                os.kill(t, sgn)
+                hit += 1
+            except (ProcessLookupError, PermissionError):
+                pass
+        steps.append("%s×%d" % (name, hit))
+        if not wait:
+            break
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            if not any(proc_alive(t) for t in targets):
+                break
+            time.sleep(0.2)
+        if not any(proc_alive(t) for t in targets):
+            break
+        # ③ grace 期间可能又起了新子进程 ⇒ SIGKILL 前再扩一次
+        if sgn == _sig.SIGTERM:
+            known = set(targets)
+            for t in list(targets):
+                for d in collect_tree(t):
+                    if d not in known:
+                        known.add(d)
+                        targets.append(d)
+    survivors = [t for t in targets if proc_alive(t)]
+    return {"killed": not survivors, "signals": steps,
+            "tree_size": len(targets) - 1, "survivors": survivors}
+
+
+def write_watch_result(state_path: str, doc: dict) -> None:
+    try:
+        Path(state_path).with_suffix(".watch.json").write_text(
+            json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def read_watch_result(state_path: str) -> dict:
+    if not state_path:
+        return {}
+    try:
+        return json.loads(Path(state_path).with_suffix(".watch.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 # ---------------------------------------------------------------- 改默认 provider
@@ -573,6 +702,110 @@ def cmd_autoswitch(a) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- watch（监控 + 主动掐断）
+def cmd_watch(a) -> int:
+    """**监控后台派发并在 ultra 触顶时主动掐断**。
+
+    每 interval 秒一轮：
+      * 进程已结束              ⇒ event=finished（带 exit_code）
+      * ultra 5h ≤ threshold    ⇒ **SIGTERM 整棵进程树**，event=killed（reason=ultra 触顶）
+      * 日志里出现 429/限频     ⇒ **SIGTERM 整棵进程树**，event=killed（reason=429）
+      * 探测连续失败 ≥ N 次     ⇒ 掐断（fail-safe，默认 3 次）
+      * 否则继续等
+
+    退出码：0 = 正常结束；1 = **被掐断/触顶 ⇒ 主会话应接管**；2 = 环境错误。
+    """
+    sp = Path(a.state).expanduser()
+    if not sp.is_file():
+        sys.stderr.write("🔴 state 文件不存在：%s\n" % sp)
+        return 2
+    try:
+        state = json.loads(sp.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        sys.stderr.write("🔴 state 读不了：%r\n" % exc)
+        return 2
+
+    pid = int(state.get("pid") or 0)
+    log_path = state.get("log_path") or ""
+    rc_path = state.get("rc_path") or ""
+    if not pid or not log_path:
+        sys.stderr.write("🔴 state 里缺 pid / log_path\n")
+        return 2
+
+    cfg = load_config()
+    ultra_key = provider_keys(cfg).get(ULTRA)
+    if not ultra_key:
+        sys.stderr.write("🔴 配置里没有 %s 的 token\n" % ULTRA)
+        return 2
+
+    fails = 0
+    ticks = 0
+    while True:
+        ticks += 1
+        alive = proc_alive(pid, needle="ultra_run")
+
+        # ① 正常结束？
+        if not alive:
+            rc = None
+            if rc_path and Path(rc_path).is_file():
+                try:
+                    rc = int(Path(rc_path).read_text(encoding="utf-8").strip() or "0")
+                except (OSError, ValueError):
+                    rc = None
+            doc = {"event": "finished", "exit_code": rc, "ticks": ticks,
+                   "pid": pid, "log_path": log_path, "checked_at": now_iso()}
+            write_watch_result(str(sp), doc)
+            print(json.dumps(doc, ensure_ascii=False))
+            return 0
+
+        # ② 429 / 限频？
+        blob = "\n".join(tail(log_path, 80)).lower()
+        if any(m in blob for m in RATE_LIMIT_MARKERS):
+            res = kill_group(pid)
+            doc = {"event": "killed", "reason": "429 / 限频",
+                   "kill": res, "ticks": ticks, "pid": pid,
+                   "log_path": log_path, "checked_at": now_iso(),
+                   "action": "主会话应读取日志末尾 + git diff 接管"}
+            write_watch_result(str(sp), doc)
+            print(json.dumps(doc, ensure_ascii=False))
+            return 1
+
+        # ③ ultra 余量
+        q = probe(ultra_key)
+        iv = q.get("interval_pct") if q.get("ok") else None
+        if not q.get("ok"):
+            fails += 1
+            if fails >= a.probe_fail_kill_after:
+                res = kill_group(pid)
+                doc = {"event": "killed", "reason": "ultra 探测连续失败 %d 次 ⇒ fail-safe" % fails,
+                       "kill": res, "ticks": ticks, "pid": pid, "log_path": log_path,
+                       "checked_at": now_iso(),
+                       "action": "主会话应读取日志末尾 + git diff 接管"}
+                write_watch_result(str(sp), doc)
+                print(json.dumps(doc, ensure_ascii=False))
+                return 1
+        else:
+            fails = 0
+            if iv <= a.threshold:
+                res = kill_group(pid)
+                doc = {"event": "killed",
+                       "reason": "ultra 5h 余量 %s%% ≤ %g%%（已消耗 >%g%%）"
+                                 % (iv, a.threshold, 100 - a.threshold),
+                       "ultra_5h_remaining": iv, "kill": res, "ticks": ticks,
+                       "pid": pid, "log_path": log_path, "checked_at": now_iso(),
+                       "action": "主会话应读取日志末尾 + git diff 接管"}
+                write_watch_result(str(sp), doc)
+                print(json.dumps(doc, ensure_ascii=False))
+                return 1
+
+        if a.once:
+            doc = {"event": "running", "ticks": ticks, "pid": pid,
+                   "ultra_5h_remaining": iv, "checked_at": now_iso()}
+            print(json.dumps(doc, ensure_ascii=False))
+            return 0
+        time.sleep(a.interval)
+
+
 # ---------------------------------------------------------------- CLI
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
@@ -620,6 +853,16 @@ def main(argv=None) -> int:
     p.add_argument("--dry-run", action="store_true", help="只判不落盘")
     p.add_argument("--config", default="", help="目标 config.toml（默认本机）")
     p.set_defaults(fn=cmd_autoswitch)
+
+    p = sub.add_parser("watch", help="★ 监控后台派发：ultra 触顶 / 429 时主动掐断并报接管")
+    p.add_argument("--state", required=True, help="delegate 写出的 state json")
+    p.add_argument("--interval", type=float, default=30.0, help="轮询间隔秒（默认 30）")
+    p.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
+                   help="ultra 5h ≤ 它就掐断（默认 %g）" % DEFAULT_THRESHOLD)
+    p.add_argument("--probe-fail-kill-after", type=int, default=3,
+                   help="探测连续失败多少次后 fail-safe 掐断（默认 3）")
+    p.add_argument("--once", action="store_true", help="只查一轮就返回")
+    p.set_defaults(fn=cmd_watch)
 
     p = sub.add_parser("poll", help="轮询后台派发进程")
     p.add_argument("--pid", type=int, default=0)
