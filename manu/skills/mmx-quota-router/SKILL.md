@@ -36,7 +36,7 @@ Codex 内置 `spawn_agent` **强制继承父会话的 `model_provider`** ⇒ 子
 
 这就是本 skill 的全部技术前提。
 
-## 3. 六个子命令
+## 3. 七个子命令
 
 ```bash
 R=/path/to/qlib/manu/tools/mmx_quota_router.py     # 也可直接用 mmx-quota-router（~/.local/bin 薄包装）
@@ -61,6 +61,10 @@ python3 $R use-provider minimax_ultra      # 或 minimax_scale
 # ⑥ poll：轮询后台进程
 python3 $R poll --pid 12345 --log-path /tmp/ultra_run_20261207T120000.log
 python3 $R poll --state /tmp/ultra_run_20261207T120000.state.json
+
+# ⑦ autoswitch：★ 定时器入口 —— 按 ultra 5h 余量自动翻**默认** provider（带滞回）
+python3 $R autoswitch                 # 真落盘
+python3 $R autoswitch --dry-run       # 只判不落盘
 ```
 
 **退出码**：`0` 成功；`1` 额度不足 / 被限频（**可以继续在主力账号上做**）；`2` 用法或环境错误。
@@ -107,6 +111,50 @@ ultra 5h 余量 59% ≤ 5%   ⇒ provider=minimax_scale   （实测：日志头 
 
 `--fork <SESSION_ID>`：用 `codex exec fork` 起后台 session，**带原会话上下文**（实测：fork 一个旧会话问它上下文里的事，能答对）。
 🔴 `codex exec fork` **没有** `-C/--cd` 与 `-s/--sandbox` ⇒ 工作目录靠进程 cwd、沙箱用 `-c sandbox_mode="workspace-write"` 传（已写进包装脚本）。
+
+## 3.6 ★ L3 自动化：systemd user timer（已装）
+
+让 `/new` 也自动的办法 —— **每 5 分钟判一次余量，超限就翻默认 provider**：
+
+```ini
+# ~/.config/systemd/user/mmx-provider-autoswitch.service
+[Service]
+Type=oneshot
+Environment=HOME=/home/manu
+# 🔴 mmx 在 nvm 路径下，systemd 默认 PATH 里没有 ⇒ 必须显式给
+Environment=PATH=/home/manu/.local/bin:/home/manu/.nvm/versions/node/v26.13.1/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/manu/.local/bin/mmx-quota-router autoswitch
+
+# ~/.config/systemd/user/mmx-provider-autoswitch.timer
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=5min
+Persistent=true
+```
+
+**判定规则（带滞回，防来回横跳）**
+
+| ultra 5h 余量 | 默认 provider 改成 |
+|:--|:--|
+| ≤ 5%（已消耗 > 95%） | `minimax_scale` |
+| > 15%（阈值 + 滞回 10） | `minimax_ultra` |
+| 落在 (5%, 15%] 滞回带 | **不动** |
+| 探测失败 | `minimax_scale`（fail-safe，避免 429） |
+
+**运维命令**
+
+```bash
+systemctl --user status mmx-provider-autoswitch.timer
+systemctl --user list-timers mmx-provider-autoswitch.timer
+journalctl --user -u mmx-provider-autoswitch.service -n 20 --no-pager   # 每次判定是一行 JSON
+systemctl --user disable --now mmx-provider-autoswitch.timer             # 不要了就停
+```
+
+🔴 **三条必须知道的**
+
+1. **只影响之后新开的会话**：Codex 启动时读 config.toml，运行中的会话不换号。
+2. **备份只留最近 5 个**（`--keep-backups`），都是 0600、在仓库外、**含明文 token**（与 config.toml 同等保护级别）。
+3. **未开 linger**（`loginctl show-user manu --property=Linger` = no）⇒ 只有你**登录着**的时候定时器才跑。要脱离登录也跑：`loginctl enable-linger manu`。
 
 ## 4. 标准委托工作流（4 步闭环）
 
@@ -235,6 +283,11 @@ python3 $R delegate --task-file /tmp/t.md --workdir /tmp --threshold 99 | head -
 # ⑦ 默认 provider 与 cx 可用
 grep '^model_provider' ~/.codex/config.toml
 bash -ic 'type cx' 2>/dev/null | head -1
+
+# ⑧ 定时器活着且下次触发已排上
+systemctl --user is-active mmx-provider-autoswitch.timer      # 应为 active
+systemctl --user list-timers mmx-provider-autoswitch.timer    # NEXT 必须是具体时间，不是 -
+journalctl --user -u mmx-provider-autoswitch.service -n 1 --no-pager   # 最后一行是判定 JSON
 ```
 
 ## 10. 与旧版（多机注册表）的关系

@@ -448,38 +448,128 @@ def cmd_poll(a) -> int:
 
 
 # ---------------------------------------------------------------- 改默认 provider
-def cmd_use_provider(a) -> int:
-    """改 ~/.codex/config.toml 里的**默认** model_provider（带备份 → 改 → 读回校验）。
+def set_default_provider(path: Path, name: str) -> dict:
+    """把 config.toml 的默认 model_provider 改成 name。
 
-    🔴 只对**之后新开**的会话生效；已经在跑的会话不会换号（Codex 启动时读配置）。
+    备份 → 改 → 读回校验，校验失败自动回滚。返回结果 dict（不打印）。
     """
-    name = a.name
     if name not in (ULTRA, SCALE):
-        sys.stderr.write("🔴 name 只能是 %s / %s\n" % (ULTRA, SCALE))
-        return 2
-    path = Path(a.config).expanduser() if a.config else CONFIG
+        return {"ok": False, "error": "name 只能是 %s / %s" % (ULTRA, SCALE)}
     if not path.is_file():
-        sys.stderr.write("🔴 找不到配置：%s\n" % path)
-        return 2
+        return {"ok": False, "error": "找不到配置：%s" % path}
     old = path.read_text(encoding="utf-8")
     m = re.search(r'^model_provider\s*=\s*"([^"]*)"', old, re.M)
     if not m:
-        sys.stderr.write("🔴 配置里没有 model_provider 行\n")
-        return 2
+        return {"ok": False, "error": "配置里没有 model_provider 行"}
     prev = m.group(1)
     bak = path.with_suffix(path.suffix + ".bak_provider_%s" % time.strftime("%Y%m%dT%H%M%S"))
     shutil.copy2(path, bak)
     new = old[:m.start()] + 'model_provider = "%s"' % name + old[m.end():]
     path.write_text(new, encoding="utf-8")
     back = path.read_text(encoding="utf-8")
-    ok = ('model_provider = "%s"' % name) in back
-    if not ok:
+    if ('model_provider = "%s"' % name) not in back:
         shutil.copy2(bak, path)
-        sys.stderr.write("🔴 读回校验失败，已回滚\n")
+        return {"ok": False, "error": "读回校验失败，已回滚", "from": prev, "to": name,
+                "backup": str(bak)}
+    return {"ok": True, "from": prev, "to": name, "config": str(path), "backup": str(bak)}
+
+
+def prune_backups(path: Path, keep: int = 5) -> int:
+    """只保留最近 keep 个 .bak_provider_*（防定时器反复翻号把目录撑爆）。"""
+    try:
+        cands = sorted(path.parent.glob(path.name + ".bak_provider_*"),
+                       key=lambda x: x.stat().st_mtime, reverse=True)
+    except OSError:
+        return 0
+    n = 0
+    for old in cands[keep:]:
+        try:
+            old.unlink()
+            n += 1
+        except OSError:
+            pass
+    return n
+
+
+def cmd_use_provider(a) -> int:
+    """改 ~/.codex/config.toml 里的**默认** model_provider（带备份 → 改 → 读回校验）。
+
+    🔴 只对**之后新开**的会话生效；已经在跑的会话不会换号（Codex 启动时读配置）。
+    """
+    path = Path(a.config).expanduser() if a.config else CONFIG
+    res = set_default_provider(path, a.name)
+    if not res.get("ok"):
+        sys.stderr.write("🔴 %s\n" % res.get("error"))
         return 2
-    print(json.dumps({"ok": True, "from": prev, "to": name,
-                      "config": str(path), "backup": str(bak),
-                      "note": "只对之后新开的会话生效"}, ensure_ascii=False))
+    res["note"] = "只对之后新开的会话生效"
+    print(json.dumps(res, ensure_ascii=False))
+    return 0
+
+
+# ---------------------------------------------------------------- autoswitch（定时器入口）
+def cmd_autoswitch(a) -> int:
+    """**定时器入口**：按 ultra 的 5h 余量自动翻默认 provider（带滞回 + 幂等）。
+
+    规则
+      * ultra 5h ≤ threshold                    ⇒ 默认改 minimax_scale
+      * ultra 5h >  threshold + recover_margin   ⇒ 默认改回 minimax_ultra
+      * 落在 (threshold, threshold+margin] 滞回带 ⇒ **不动**（防来回横跳）
+      * 探测失败                                 ⇒ 默认改 minimax_scale（fail-safe，避免 429）
+
+    🔴 只影响**之后新开**的会话（Codex 启动时读 config.toml）。
+    """
+    path = Path(a.config).expanduser() if a.config else CONFIG
+    cfg = load_config(path)
+    cur = current_provider(cfg)
+    ultra_key = provider_keys(cfg).get(ULTRA)
+    if not ultra_key:
+        print(json.dumps({"ok": False, "error": "配置里没有 %s 的 token" % ULTRA},
+                         ensure_ascii=False))
+        return 2
+
+    q = probe(ultra_key)
+    iv = q.get("interval_pct") if q.get("ok") else None
+    hi = a.threshold + a.recover_margin
+
+    if not q.get("ok"):
+        target = SCALE
+        why = "ultra 探测失败（%s）⇒ fail-safe 落 scale" % q.get("error")
+    elif iv <= a.threshold:
+        target = SCALE
+        why = ("ultra 5h 余量 %s%% ≤ %g%%（已消耗 >%g%%）⇒ 改烧 scale"
+               % (iv, a.threshold, 100 - a.threshold))
+    elif iv > hi:
+        target = ULTRA
+        why = "ultra 5h 余量 %s%% > %g%%（阈值+滞回）⇒ 改回 ultra" % (iv, hi)
+    else:
+        target = cur if cur in (ULTRA, SCALE) else SCALE
+        why = ("ultra 5h 余量 %s%% 落在滞回带 (%g%%, %g%%] ⇒ 不动"
+               % (iv, a.threshold, hi))
+
+    out = {
+        "checked_at": now_iso(),
+        "ultra_5h_remaining": iv,
+        "probe_ok": bool(q.get("ok")),
+        "current_default": cur,
+        "target": target,
+        "changed": False,
+        "reason": why,
+    }
+
+    if target != cur:
+        if a.dry_run:
+            out["reason"] += "（dry-run，未落盘）"
+        else:
+            res = set_default_provider(path, target)
+            out["set_result"] = res
+            if not res.get("ok"):
+                out["ok"] = False
+                print(json.dumps(out, ensure_ascii=False))
+                return 2
+            out["changed"] = True
+            out["pruned_backups"] = prune_backups(path, keep=a.keep_backups)
+    out["ok"] = True
+    print(json.dumps(out, ensure_ascii=False))
     return 0
 
 
@@ -519,6 +609,17 @@ def main(argv=None) -> int:
     p.add_argument("name", choices=[ULTRA, SCALE])
     p.add_argument("--config", default="", help="目标 config.toml（默认本机）")
     p.set_defaults(fn=cmd_use_provider)
+
+    p = sub.add_parser("autoswitch", help="★ 定时器入口：按 ultra 5h 余量自动翻默认 provider")
+    p.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
+                   help="ultra 5h ≤ 它 ⇒ 翻到 scale（默认 %g）" % DEFAULT_THRESHOLD)
+    p.add_argument("--recover-margin", type=float, default=10.0,
+                   help="滞回：ultra 5h 要 > 阈值+margin 才翻回 ultra（默认 10）")
+    p.add_argument("--keep-backups", type=int, default=5,
+                   help="只保留最近 N 个 .bak_provider_*（默认 5）")
+    p.add_argument("--dry-run", action="store_true", help="只判不落盘")
+    p.add_argument("--config", default="", help="目标 config.toml（默认本机）")
+    p.set_defaults(fn=cmd_autoswitch)
 
     p = sub.add_parser("poll", help="轮询后台派发进程")
     p.add_argument("--pid", type=int, default=0)
