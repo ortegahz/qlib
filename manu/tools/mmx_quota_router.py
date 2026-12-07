@@ -45,6 +45,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -86,11 +87,19 @@ RATE_LIMIT_MARKERS = (
 
 #: 后台派发用的包装脚本（**不含任何 key**，也不含任务正文）
 WRAPPER_SRC = r"""#!/bin/sh
-# usage: wrapper.sh <task_file> <workdir> <last_msg_file> <rc_file>
+# usage: wrapper.sh <task_file> <workdir> <last_msg_file> <rc_file> <fork_sid>
 # 包装 codex exec：结束后把退出码写进 rc_file（父进程已退出 ⇒ 拿不到 waitpid）
+# __PROVIDER__ 由调用方替换；$5 非空 ⇒ 走 codex exec fork（带上下文）
 trap 'kill -TERM -$$ 2>/dev/null; exit 143' TERM INT
-codex exec -c 'model_provider="minimax_ultra"' -s workspace-write \
-  --skip-git-repo-check -C "$2" -o "$3" - < "$1"
+if [ -n "$5" ]; then
+  # 🔴 codex exec fork **没有** -C/--cd 与 -s/--sandbox ⇒ 工作目录靠进程 cwd，
+  #    沙箱用 -c sandbox_mode= 传。
+  codex exec fork -c 'model_provider="__PROVIDER__"' -c 'sandbox_mode="workspace-write"' \
+    --skip-git-repo-check -o "$3" "$5" - < "$1"
+else
+  codex exec -c 'model_provider="__PROVIDER__"' -s workspace-write \
+    --skip-git-repo-check -C "$2" -o "$3" - < "$1"
+fi
 echo $? > "$4"
 """
 
@@ -259,18 +268,9 @@ def cmd_select_provider(a) -> int:
 
 # ---------------------------------------------------------------- delegate-ultra
 def cmd_delegate_ultra(a) -> int:
-    """把任务丢给 ultra 账号在后台跑；主会话不受影响，可继续留在 scale 上。"""
+    """显式把任务丢给 **ultra** 账号在后台跑；ultra 不够就**不派发**（不自动降级）。"""
     cfg = load_config()
     ultra_key, _ = need_provider_keys(cfg)
-    task_file = Path(a.task_file).expanduser()
-    if not task_file.is_file():
-        sys.stderr.write("🔴 任务文件不存在：%s\n" % task_file)
-        return 2
-    workdir = Path(a.workdir).expanduser() if a.workdir else Path.cwd()
-    if not workdir.is_dir():
-        sys.stderr.write("🔴 workdir 不存在：%s\n" % workdir)
-        return 2
-
     q = probe(ultra_key)
     ultra_iv = q.get("interval_pct") if q.get("ok") else None
     if not (q.get("ok") and ultra_iv > a.threshold):
@@ -282,6 +282,42 @@ def cmd_delegate_ultra(a) -> int:
             "threshold": a.threshold,
         }, ensure_ascii=False))
         return 1
+    return _delegate(a, ULTRA, ultra_iv, auto_selected=False,
+                     reason="显式指定 ultra")
+
+
+def cmd_delegate(a) -> int:
+    """**自动选 provider** 的后台派发：ultra 5h > 阈值 ⇒ ultra，否则 ⇒ scale。
+
+    这就是「先烧 ultra、5h 限额触发后改烧 scale」的载体：
+    调用方不必关心余量，交给它自己判断；ultra 触顶后自动落到 scale。
+    """
+    cfg = load_config()
+    ultra_key, _ = need_provider_keys(cfg)
+    q = probe(ultra_key)
+    ultra_iv = q.get("interval_pct") if q.get("ok") else None
+    if q.get("ok") and ultra_iv > a.threshold:
+        provider = ULTRA
+        reason = "ultra 5h 余量 %s%% > %g%% ⇒ 优先消耗 ultra" % (ultra_iv, a.threshold)
+    else:
+        provider = SCALE
+        reason = ("ultra 探测失败 ⇒ 落到 scale" if not q.get("ok")
+                  else "ultra 5h 余量 %s%% ≤ %g%%（已消耗 >%g%%）⇒ 改烧 scale"
+                       % (ultra_iv, a.threshold, 100 - a.threshold))
+    return _delegate(a, provider, ultra_iv, auto_selected=True, reason=reason)
+
+
+def _delegate(a, provider: str, ultra_iv, auto_selected: bool, reason: str) -> int:
+    """真正起后台进程。provider 已定，ultra_iv 只作记录。"""
+    cfg = load_config()
+    task_file = Path(a.task_file).expanduser()
+    if not task_file.is_file():
+        sys.stderr.write("🔴 任务文件不存在：%s\n" % task_file)
+        return 2
+    workdir = Path(a.workdir).expanduser() if a.workdir else Path.cwd()
+    if not workdir.is_dir():
+        sys.stderr.write("🔴 workdir 不存在：%s\n" % workdir)
+        return 2
 
     ts = time.strftime("%Y%m%dT%H%M%S")
     base = "/tmp/ultra_run_%s" % ts
@@ -291,7 +327,8 @@ def cmd_delegate_ultra(a) -> int:
     state_path = base + ".state.json"
     wrapper = base + ".sh"
 
-    Path(wrapper).write_text(WRAPPER_SRC, encoding="utf-8")
+    fork_sid = (a.fork or "").strip()
+    Path(wrapper).write_text(WRAPPER_SRC.replace("__PROVIDER__", provider), encoding="utf-8")
     os.chmod(wrapper, 0o700)
 
     try:
@@ -301,14 +338,16 @@ def cmd_delegate_ultra(a) -> int:
         return 2
     try:
         proc = subprocess.Popen(
-            [wrapper, str(task_file), str(workdir), last_path, rc_path],
+            [wrapper, str(task_file), str(workdir), last_path, rc_path, fork_sid],
             stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
             cwd=str(workdir), start_new_session=True)
     finally:
         fh.close()
 
     state = {
-        "pid": proc.pid, "provider": ULTRA, "task_file": str(task_file),
+        "pid": proc.pid, "provider": provider, "auto_selected": auto_selected,
+        "reason": reason, "fork_session_id": fork_sid or None,
+        "task_file": str(task_file),
         "workdir": str(workdir), "log_path": log_path, "rc_path": rc_path,
         "last_message_path": last_path, "state_path": state_path,
         "started_at": now_iso(), "ultra_5h_remaining": ultra_iv,
@@ -408,6 +447,42 @@ def cmd_poll(a) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- 改默认 provider
+def cmd_use_provider(a) -> int:
+    """改 ~/.codex/config.toml 里的**默认** model_provider（带备份 → 改 → 读回校验）。
+
+    🔴 只对**之后新开**的会话生效；已经在跑的会话不会换号（Codex 启动时读配置）。
+    """
+    name = a.name
+    if name not in (ULTRA, SCALE):
+        sys.stderr.write("🔴 name 只能是 %s / %s\n" % (ULTRA, SCALE))
+        return 2
+    path = Path(a.config).expanduser() if a.config else CONFIG
+    if not path.is_file():
+        sys.stderr.write("🔴 找不到配置：%s\n" % path)
+        return 2
+    old = path.read_text(encoding="utf-8")
+    m = re.search(r'^model_provider\s*=\s*"([^"]*)"', old, re.M)
+    if not m:
+        sys.stderr.write("🔴 配置里没有 model_provider 行\n")
+        return 2
+    prev = m.group(1)
+    bak = path.with_suffix(path.suffix + ".bak_provider_%s" % time.strftime("%Y%m%dT%H%M%S"))
+    shutil.copy2(path, bak)
+    new = old[:m.start()] + 'model_provider = "%s"' % name + old[m.end():]
+    path.write_text(new, encoding="utf-8")
+    back = path.read_text(encoding="utf-8")
+    ok = ('model_provider = "%s"' % name) in back
+    if not ok:
+        shutil.copy2(bak, path)
+        sys.stderr.write("🔴 读回校验失败，已回滚\n")
+        return 2
+    print(json.dumps({"ok": True, "from": prev, "to": name,
+                      "config": str(path), "backup": str(bak),
+                      "note": "只对之后新开的会话生效"}, ensure_ascii=False))
+    return 0
+
+
 # ---------------------------------------------------------------- CLI
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
@@ -424,11 +499,26 @@ def main(argv=None) -> int:
     p.add_argument("--json", action="store_true", help="输出 JSON 而不是单 token")
     p.set_defaults(fn=cmd_select_provider)
 
-    p = sub.add_parser("delegate-ultra", help="把任务丢给 ultra 账号在后台跑")
+    p = sub.add_parser("delegate", help="自动选 provider 的后台派发（ultra 优先，触顶即 scale）")
     p.add_argument("--task-file", required=True, help="任务指令文件")
     p.add_argument("--workdir", default=None, help="工作目录（默认当前目录）")
+    p.add_argument("--fork", default=None, metavar="SESSION_ID",
+                   help="fork 该会话（带上下文）而不是开全新会话")
+    p.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
+    p.set_defaults(fn=cmd_delegate)
+
+    p = sub.add_parser("delegate-ultra", help="显式把任务丢给 ultra 账号在后台跑（不够就不派）")
+    p.add_argument("--task-file", required=True, help="任务指令文件")
+    p.add_argument("--workdir", default=None, help="工作目录（默认当前目录）")
+    p.add_argument("--fork", default=None, metavar="SESSION_ID",
+                   help="fork 该会话（带上下文）而不是开全新会话")
     p.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     p.set_defaults(fn=cmd_delegate_ultra)
+
+    p = sub.add_parser("use-provider", help="改默认 model_provider（只影响之后新开的会话）")
+    p.add_argument("name", choices=[ULTRA, SCALE])
+    p.add_argument("--config", default="", help="目标 config.toml（默认本机）")
+    p.set_defaults(fn=cmd_use_provider)
 
     p = sub.add_parser("poll", help="轮询后台派发进程")
     p.add_argument("--pid", type=int, default=0)

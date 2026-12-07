@@ -36,10 +36,10 @@ Codex 内置 `spawn_agent` **强制继承父会话的 `model_provider`** ⇒ 子
 
 这就是本 skill 的全部技术前提。
 
-## 3. 四个子命令
+## 3. 六个子命令
 
 ```bash
-R=/path/to/qlib/manu/tools/mmx_quota_router.py
+R=/path/to/qlib/manu/tools/mmx_quota_router.py     # 也可直接用 mmx-quota-router（~/.local/bin 薄包装）
 
 # ① status：查本机两个 provider 的 5h / 周余量
 python3 $R status
@@ -48,10 +48,17 @@ python3 $R status
 python3 $R select-provider --threshold 5
 python3 $R select-provider --threshold 5 --json     # 要带余量/理由时用这个
 
-# ③ delegate-ultra：把任务丢给 ultra 在后台跑（主会话不受影响）
+# ③ delegate：★ 自动选 provider 的后台派发（ultra 优先，触顶即 scale）
+python3 $R delegate --task-file /tmp/ultra_task_20261207.md --workdir /path/to/repo
+python3 $R delegate --task-file /tmp/ultra_task_20261207.md --fork <SESSION_ID>   # ★ 带上下文 fork
+
+# ④ delegate-ultra：显式指定 ultra（不够就**不派发**，不自动降级）
 python3 $R delegate-ultra --task-file /tmp/ultra_task_20261207.md --workdir /path/to/repo
 
-# ④ poll：轮询后台进程
+# ⑤ use-provider：改**默认** model_provider（带备份 → 改 → 读回校验）
+python3 $R use-provider minimax_ultra      # 或 minimax_scale
+
+# ⑥ poll：轮询后台进程
 python3 $R poll --pid 12345 --log-path /tmp/ultra_run_20261207T120000.log
 python3 $R poll --state /tmp/ultra_run_20261207T120000.state.json
 ```
@@ -74,6 +81,32 @@ python3 $R poll --state /tmp/ultra_run_20261207T120000.state.json
 ```
 
 余量不够时是 `{"delegated": false, "reason": "..."}` 并返回退出码 1 ⇒ **不要派**。
+
+## 3.5 ★ 期望逻辑：先烧 ultra，5h 触顶后改烧 scale
+
+**一句话**：**ultra 的 5h 窗口还有 > 5% 就一直烧 ultra；一旦触顶（已消耗 > 95%），自动改烧 scale。**
+
+这个逻辑落在**三个层次**上（都要用起来，缺一层就只生效一半）：
+
+| 层 | 载体 | 谁来选 provider | 触发时机 |
+|:--|:--|:--|:--|
+| **L1 后台重活** | `delegate`（可带 `--fork`） | 路由器自己判（ultra 优先，触顶即 scale） | 每次派发时 |
+| **L2 新开会话** | `cx` 包装函数（已装进 `~/.bashrc`） | `select-provider` 实时判 | 每次开新 shell 时 |
+| **L3 默认 provider** | `~/.codex/config.toml` 的 `model_provider` | 人/脚本用 `use-provider` 改 | 需要时手动 |
+
+🔴 **一条硬约束**：**Codex 在会话启动时读 config.toml，运行中的会话不会换 provider。**
+⇒ L3 改默认值**只对之后新开的会话生效**；想让当前会话换号，必须**重开**。
+⇒ 所以「自动」真正能做到的是：**L1 每次派发都重判一次**（已实现）+ **L2 每次开新会话都重判一次**（已实现）。
+
+`delegate` 的判定与实测：
+
+```text
+ultra 5h 余量 60% > 5%   ⇒ provider=minimax_ultra   （实测：日志头 provider: minimax_ultra）
+ultra 5h 余量 59% ≤ 5%   ⇒ provider=minimax_scale   （实测：日志头 provider: minimax_scale）
+```
+
+`--fork <SESSION_ID>`：用 `codex exec fork` 起后台 session，**带原会话上下文**（实测：fork 一个旧会话问它上下文里的事，能答对）。
+🔴 `codex exec fork` **没有** `-C/--cd` 与 `-s/--sandbox` ⇒ 工作目录靠进程 cwd、沙箱用 `-c sandbox_mode="workspace-write"` 传（已写进包装脚本）。
 
 ## 4. 标准委托工作流（4 步闭环）
 
@@ -99,12 +132,30 @@ cx() {
 }
 ```
 
-主会话**不要**用这个函数 —— 主会话必须**常驻 scale**，否则「派给 ultra」就变成了「主会话自己在 ultra 上」。
+✅ **本机已装进** `~/.bashrc`（标记块 `# >>> mmx dual-provider auto route >>>`）。
+
+```bash
+cx() {
+  local prov
+  prov=$(mmx-quota-router select-provider --threshold 5 2>/dev/null)
+  case "$prov" in
+    minimax_ultra|minimax_scale) ;;
+    *) prov=minimax_scale ;;
+  esac
+  codex -c model_provider="$prov" "$@"
+}
+```
+
+（用 `mmx-quota-router` 这个 PATH 上的薄包装，不写死仓库路径。）
+
+🔴 **默认 provider 已是** `minimax_ultra`（=「先烧 ultra」）：
+裸跑 `codex` 也会起在 ultra 上；ultra 触顶后**用** `cx` **起新会话**即可自动落到 scale。
+想改默认值：`mmx-quota-router use-provider minimax_scale`。
 
 ## 6. 配置形态（~/.codex/config.toml，**不入库**）
 
 ```toml
-model_provider = "minimax_scale"        # 主力常驻
+model_provider = "minimax_ultra"        # ★ 默认先烧 ultra（用 use-provider 可改）
 model = "MiniMax-M4"                    # 主 agent 跑 M4
 default_subagent_model = "MiniMax-M3.1-Flash"   # 子代理跑 Flash
 
@@ -176,6 +227,14 @@ PY
 
 # ⑤ config.toml 里没有 http_headers
 grep -c http_headers ~/.codex/config.toml              # 必须 0
+
+# ⑥ 自动选 provider 的分支（--threshold 99 模拟 ultra 触顶 ⇒ 应选 scale）
+python3 $R delegate --task-file /tmp/t.md --workdir /tmp --threshold 99 | head -1
+#    ⇒ JSON 里 provider 应为 minimax_scale
+
+# ⑦ 默认 provider 与 cx 可用
+grep '^model_provider' ~/.codex/config.toml
+bash -ic 'type cx' 2>/dev/null | head -1
 ```
 
 ## 10. 与旧版（多机注册表）的关系
