@@ -1,4 +1,4 @@
-# 部署实录 ＋ 策略调参
+# 部署实录 ＋ 策略调参（旧版多机模型 ＋ 当前纯本地双 provider）
 
 ## 一、2026-12-07 首次部署实录（真实数据）
 
@@ -26,7 +26,7 @@
 
 ### 1.3 落盘验证（全部实测通过）
 
-- 3 个服务器消费者的 key 指纹从 `dc5d9c917f10…B6aM` 变为 `0660b2936d06…-vZw`
+- 3 个服务器消费者的 key 指纹从 `dc5d9c917f10…****` 变为 `0660b2936d06…****`
 - `config.toml` 其余字段（`model` / `model_provider` / `model_reasoning_effort` /
   `default_subagent_model` / `model_catalog_json` / provider 段）**逐字保留**
 - `mmx config.json` 的 `region` 保留
@@ -89,3 +89,38 @@ for 每个消费者 c:
    真正的降级（少开子代理 / 换便宜模型 / 停手）要靠人或上层调度。
 4. **探测有缓存延迟**：MiniMax 的余量是它自己的口径，短窗口边界固定（`general` 实测 5 小时一轮），
    不要指望秒级实时。
+
+## 五、【2026-12-07 起】纯本地双账号模式（当前版本）
+
+> **架构变更**：旧版是「注册表 + SSH 多机」——把 key 写进 `~/.mmx/router.json`，再用 ssh 去改远端消费者的配置。
+> **当前版本已彻底移除远程依赖**：SSH / 远端探测 / 远端落盘脚本 / 注册表读写**全部删掉**，
+> 只保留四个纯本地子命令（`status` / `select-provider` / `delegate-ultra` / `poll`），
+> key 直接从 `~/.codex/config.toml` 的两个 provider 段读。
+> **第一~四节是旧版模型的实录，保留作为历史档案。**
+
+### 5.1 配置形态（~/.codex/config.toml，**不入库**）
+
+| provider | 角色 | 实测 5h / 周余量 |
+|:--|:--|:--|
+| `minimax_ultra` | 优先消耗 | 60% / 95% |
+| `minimax_scale` | 主力常驻（默认 `model_provider`） | 100% / 85% |
+
+### 5.2 与旧版的差异
+
+| 项 | 旧版（多机注册表） | 当前（纯本地双 provider） |
+|:--|:--|:--|
+| key 存哪 | `~/.mmx/router.json`（0600） | `~/.codex/config.toml` 的 provider 段 |
+| 有无 SSH | 有（远端落盘 + 远端探测） | **无** |
+| 子命令 | discover / init / probe / status / plan / apply / audit | status / select-provider / delegate-ultra / poll |
+| 跨号方式 | 改远端消费者配置文件 | `codex exec -c model_provider="minimax_ultra"`（后台另起进程） |
+| 探测怎么传 key | `mmx --api-key`（**进 argv ⇒ 会被 ps 看到**） | **一次性 `MMX_CONFIG_DIR`**（0600 临时目录，用完即删） |
+
+### 5.3 本轮实测的两条关键结论
+
+1. **这版 mmx 不认 `MINIMAX_API_KEY`**：设了该环境变量后，探测结果仍与配置文件里的 key 完全一致
+   （**连无效 key 都返回正常配额**）⇒ 该环境变量在这版上是**无效的**。
+   ⇒ 可用的只有两种：`--api-key`（暴露）与 `MMX_CONFIG_DIR`（安全）⇒ **选后者**。
+2. **`codex-cli 0.171.0 没有 `--full-auto`**：会报 `error: unexpected argument '--full-auto' found`。
+   ⇒ 用 `-s workspace-write`。🔴 **不要**加 `-a`——那是**顶层 codex** 的 flag，`codex exec` 不认（实测报 `unexpected argument '-a' found`）；
+   实测 exec 模式默认就是 `approval: never`。
+   ⇒ 派发成功的判据（实测日志头）：`provider: minimax_ultra` / `model: MiniMax-M4` / `approval: never` / `sandbox: workspace-write`。

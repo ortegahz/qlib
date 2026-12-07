@@ -5,6 +5,11 @@ description: Configure OpenAI Codex CLI to run MiniMax M-series models - main ag
 
 # Codex × MiniMax 配置手册（主 agent M4 ＋ 子代理 Flash）
 
+> ⚠️ **本机（host）已是双 provider**：`model_provider = "minimax_scale"` ＋ 另有 `minimax_ultra`，由 `mmx-quota-router` skill 管理。
+> **本手册的「单一 provider `minimax`」模板不要直接套到本机** —— 会覆盖掉双 provider 配置。
+> 要先看现状，跑 `python3 manu/tools/mmx_quota_router.py status`。
+
+
 把 Codex CLI 接到 MiniMax：**主 agent 用 `MiniMax-M4`（思考强度 max）**，**子代理用 `MiniMax-M3.1-Flash`（思考强度 max）**。
 
 ## 1. 适用场景
