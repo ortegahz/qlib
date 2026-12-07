@@ -12,6 +12,7 @@
 |:--|:--|:--|:--|
 | 1 | **`qlib-smtp-mail`** | **SMTP 发邮件全流程**（授权码 vs 登录密码 / 0600 凭据文件 / 连通性自检 / 流水线发信 / 定时推送 / 故障排查表） | "发封邮件给我看看" · "邮件发不出去" · "535 认证失败" · "126 授权码怎么弄" · "定时发邮件" |
 | 2 | **`codex-minimax-config`** | **Codex 接 MiniMax 的配置 SOP**（向导 / 手工 `config.toml` / 能力目录 / **主 agent M4 ＋ 子代理 Flash** / 512K-1M 取舍 / 验收四步 / 远端接力机） | "把 codex 配成 minimax" · "主 agent 用 m4、子代理用 flash 怎么配" · "codex 怎么装 miniMax 模型" · "服务器上的 codex 和本机不一致" · "模型没生效怎么查" |
+| 3 | **`mmx-quota-router`** | **多账号 token 配额感知路由**（查每个账号 interval/weekly 余量 ＋ 盘点所有消费者当前烧哪个账号 ＋ 带防抖与硬阻断的自动分配；落盘先备份后校验、key 走 stdin 绝不进 argv/日志） | "两个账号怎么分配 token" · "哪个机器在烧哪个账号" · "配额快没了怎么办" · "服务器是不是在用我的大账号" · "自动分配 token 消耗" |
 
 > **后续新增 Skill 时**，在本表登记：名称 / 一句话能力 / 典型触发语 / 正文路径。
 
@@ -34,6 +35,7 @@
 |:--|:--|
 | "把巡检/告警邮件发出去" | `qlib-smtp-mail`（先 §3.3 连通性自检，再接流水线或定时任务） |
 | "把 Codex 接到 MiniMax" / "主 agent 与子代理分档" | `codex-minimax-config`（**与本工程研究代码无关**，只管 Codex 运行时配置） |
+| "两个账号的 token 怎么自动分配" / "谁在烧哪个账号" | `mmx-quota-router`（先 `discover` 盘点 → `status` 看分配 → `apply --yes` 落盘） |
 | "先把这个数据集准备好" | `qlib-data-pipeline` → `qlib-alpha-audit` |
 | "跑个策略回测看看" | `qlib-backtest-protocol`（**先确认口径表填满**） |
 | "这个因子是不是有未来函数" | `qlib-alpha-audit` |
