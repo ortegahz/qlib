@@ -11,6 +11,7 @@
 | # | Skill | 一句话能力 | 典型触发语 |
 |:--|:--|:--|:--|
 | 1 | **`qlib-smtp-mail`** | **SMTP 发邮件全流程**（授权码 vs 登录密码 / 0600 凭据文件 / 连通性自检 / 流水线发信 / 定时推送 / 故障排查表） | "发封邮件给我看看" · "邮件发不出去" · "535 认证失败" · "126 授权码怎么弄" · "定时发邮件" |
+| 2 | **`codex-minimax-config`** | **Codex 接 MiniMax 的配置 SOP**（向导 / 手工 `config.toml` / 能力目录 / **主 agent M4 ＋ 子代理 Flash** / 512K-1M 取舍 / 验收四步 / 远端接力机） | "把 codex 配成 minimax" · "主 agent 用 m4、子代理用 flash 怎么配" · "codex 怎么装 miniMax 模型" · "服务器上的 codex 和本机不一致" · "模型没生效怎么查" |
 
 > **后续新增 Skill 时**，在本表登记：名称 / 一句话能力 / 典型触发语 / 正文路径。
 
@@ -32,6 +33,7 @@
 | 任务形态 | 调用链 |
 |:--|:--|
 | "把巡检/告警邮件发出去" | `qlib-smtp-mail`（先 §3.3 连通性自检，再接流水线或定时任务） |
+| "把 Codex 接到 MiniMax" / "主 agent 与子代理分档" | `codex-minimax-config`（**与本工程研究代码无关**，只管 Codex 运行时配置） |
 | "先把这个数据集准备好" | `qlib-data-pipeline` → `qlib-alpha-audit` |
 | "跑个策略回测看看" | `qlib-backtest-protocol`（**先确认口径表填满**） |
 | "这个因子是不是有未来函数" | `qlib-alpha-audit` |

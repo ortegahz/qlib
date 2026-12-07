@@ -1,0 +1,579 @@
+# V5 跨资产 ETF 候选池定义（etf_universe_v5.yaml）
+#
+# 依据: manu/docs/V5_DESIGN_SPEC.md §2.1 A「候选池构建规则」
+# 生成: 2026-12-04（阶段 1）｜生成器: 见 git 历史对应脚本 / 本地事实源直出
+#
+# 🔴 选择纪律（防幸存者偏差）:
+#    · forbid_return_based_selection = true —— **禁止按历史涨幅/收益率挑池**
+#    · 选择依据只有三条: ① 赛道代表性 ② 成立最早 ③ 流动性最强
+#    · 每个独立赛道 <= 2 只（per_track_max）
+#
+# 🔴 本文件是**输入真值**（输入侧配置），不是事实源；事实源 = manu/memory/
+# 🔴 V2 零改动: 本池与 V2 的 E=W×S 体系完全解耦，不 import 任何 v1/v2/v3/v4 可执行模块
+
+version: v5
+generated_at: "2026-12-04"
+generated_by: "stage1_universe_builder"
+
+selection_policy:
+  forbid_return_based_selection: true
+  criteria: ["track_representativeness", "earliest_listing", "top_liquidity"]
+  per_track_max: 2
+  total_target: [40, 60]
+  total_actual: 44
+  bucket_actual:
+    a_share_broad: 8
+    a_share_sector: 26
+    cross_asset_defensive: 10
+  liquidity_floor_avg_amount_20d_yuan: 50000000   # 5,000 万元（与 pit_masks 同口径）
+  evidence_sources:
+    - path: "<DATASET_ROOT>/etf/etf_universe.csv"
+      snapshot_date: "2026-11-04"
+      role: "全市场 1664 只 ETF 的 code→name/类型/流动性 权威快照（工程自抓）"
+    - path: "<DATASET_ROOT>/etf/etf_spot.csv"
+      snapshot_date: "2026-11-04"
+      role: "点时刻 IOPV / 折溢价 / 最新份额 / 换手率（用于阶段 1 字段可得性审计）"
+    - path: "<DATASET_ROOT>/etf_ext_qfq_merged/etf_prices.csv"
+      date_range: "2018-01-02 ~ 2026-11-10"
+      role: "本地行情面板（297 只）⇒ 成立最早(first_date) 与面板覆盖"
+    - path: "akshare（阶段 1 回溯补数用；东财接口当前被限流，阶段 1 审计需重试）"
+
+pit_masks:
+  # 规范 §2.1 A「动态 Point-in-Time 入池掩码」：回测与实盘统一，信号日 t 逐日判定
+  min_listed_trading_days: 120
+  min_avg_amount_20d_yuan: 50000000
+  note: "掩码按**信号日 t** 动态施加；本 YAML 只定义**静态母池**"
+
+pools:
+  - bucket: a_share_broad
+    title: "A 股宽基（6–8 只）"
+    count: 8
+    codes:
+      - code: "510050"
+        name: "上证50ETF华夏"
+        track: "上证50"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 3386357690
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "512100"
+        name: "中证1000ETF南方"
+        track: "中证1000"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 5086837306
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "510500"
+        name: "中证500ETF南方"
+        track: "中证500"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 4982131194
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "510880"
+        name: "红利ETF华泰柏瑞"
+        track: "中证红利"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 604451553
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "159915"
+        name: "创业板ETF易方达"
+        track: "创业板"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 11301084647
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "510300"
+        name: "沪深300ETF华泰柏瑞"
+        track: "沪深300"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 8457795612
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "588000"
+        name: "科创50ETF华夏"
+        track: "科创50"
+        first_date_local: "2020-11-16"
+        listed_flag: true
+        avg_amount_20d_yuan: 11416108667
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2020-11-16）"
+      - code: "512890"
+        name: "红利低波ETF华泰柏瑞"
+        track: "红利低波"
+        first_date_local: "2019-01-18"
+        listed_flag: true
+        avg_amount_20d_yuan: 913686169
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2019-01-18）"
+  - bucket: a_share_sector
+    title: "A 股核心行业/主题（25–35 只）"
+    count: 26
+    codes:
+      - code: "159819"
+        name: "人工智能ETF易方达"
+        track: "人工智能"
+        first_date_local: "2020-09-23"
+        listed_flag: true
+        avg_amount_20d_yuan: 368254799
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2020-09-23）"
+      - code: "512980"
+        name: "传媒ETF广发"
+        track: "传媒"
+        first_date_local: "2018-01-19"
+        listed_flag: true
+        avg_amount_20d_yuan: 390155342
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-19）"
+      - code: "512070"
+        name: "证券保险ETF易方达"
+        track: "保险"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 425737507
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "515790"
+        name: "光伏ETF华泰柏瑞"
+        track: "光伏"
+        first_date_local: "2020-12-18"
+        listed_flag: true
+        avg_amount_20d_yuan: 137675363
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2020-12-18）"
+      - code: "512660"
+        name: "军工ETF国泰"
+        track: "军工"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 341876974
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "516810"
+        name: "农业ETF华夏"
+        track: "农业"
+        listed_flag: unknown
+        avg_amount_20d_yuan: 53564329
+        in_local_price_panel: false
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "本地行情面板(297 只)未覆盖 ⇒ 阶段 1 须用 akshare 回溯补 2018 起 OHLCV/份额/IOPV；本地行情面板未覆盖且 20 日均成交额仅 5,356 万（贴 5,000 万地板）⇒ 阶段 1 审计须重点核验"
+      - code: "159992"
+        name: "创新药ETF银华"
+        track: "创新药"
+        first_date_local: "2020-04-10"
+        listed_flag: true
+        avg_amount_20d_yuan: 610883267
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2020-04-10）"
+      - code: "159870"
+        name: "化工ETF鹏华"
+        track: "化工"
+        first_date_local: "2021-03-03"
+        listed_flag: true
+        avg_amount_20d_yuan: 246882277
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2021-03-03）；同赛道更早成立且更流动者为 159981 能源化工ETF建信（2020-01-17 / 110,674 万），但其含能源链（与有色/煤炭重叠）⇒ 本池保留**纯化工** 159870 以免重复暴露"
+      - code: "512010"
+        name: "医药ETF易方达"
+        track: "医药"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 391041770
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "512480"
+        name: "半导体ETF国联安"
+        track: "半导体"
+        first_date_local: "2019-06-12"
+        listed_flag: true
+        avg_amount_20d_yuan: 1190704783
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2019-06-12）"
+      - code: "516970"
+        name: "基建ETF广发"
+        track: "基建"
+        listed_flag: unknown
+        avg_amount_20d_yuan: 68212155
+        in_local_price_panel: false
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "本地行情面板(297 只)未覆盖 ⇒ 阶段 1 须用 akshare 回溯补 2018 起 OHLCV/份额/IOPV；本地行情面板未覆盖且 20 日均成交额仅 6,821 万（贴 5,000 万地板）⇒ 阶段 1 审计须重点核验流动性与上市日期"
+      - code: "159928"
+        name: "消费ETF汇添富"
+        track: "大消费"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 397547083
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "560280"
+        name: "工程机械ETF广发"
+        track: "工程机械"
+        listed_flag: unknown
+        avg_amount_20d_yuan: 106902158
+        in_local_price_panel: false
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "本地行情面板(297 只)未覆盖 ⇒ 阶段 1 须用 akshare 回溯补 2018 起 OHLCV/份额/IOPV；本地行情面板未覆盖 ⇒ 阶段 1 须 akshare 回溯补 2018 起 OHLCV"
+      - code: "512200"
+        name: "房地产ETF南方"
+        track: "房地产"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 163539438
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "516160"
+        name: "新能源ETF南方"
+        track: "新能源"
+        first_date_local: "2021-02-04"
+        listed_flag: true
+        avg_amount_20d_yuan: 135694488
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2021-02-04）"
+      - code: "159766"
+        name: "旅游ETF富国"
+        track: "旅游"
+        listed_flag: unknown
+        avg_amount_20d_yuan: 135789507
+        in_local_price_panel: false
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "本地行情面板(297 只)未覆盖 ⇒ 阶段 1 须用 akshare 回溯补 2018 起 OHLCV/份额/IOPV；本地行情面板未覆盖 ⇒ 阶段 1 须 akshare 回溯补 2018 起 OHLCV"
+      - code: "512400"
+        name: "有色金属ETF南方"
+        track: "有色金属"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 517581156
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "159530"
+        name: "机器人ETF易方达"
+        track: "机器人"
+        first_date_local: "2024-01-18"
+        listed_flag: true
+        avg_amount_20d_yuan: 1233123380
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2024-01-18）"
+      - code: "515220"
+        name: "煤炭ETF国泰"
+        track: "煤炭"
+        first_date_local: "2020-03-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 694959438
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2020-03-02）"
+      - code: "159611"
+        name: "电力ETF广发"
+        track: "电力"
+        first_date_local: "2022-01-07"
+        listed_flag: true
+        avg_amount_20d_yuan: 323029275
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2022-01-07）"
+      - code: "512690"
+        name: "酒ETF鹏华"
+        track: "白酒"
+        first_date_local: "2019-05-06"
+        listed_flag: true
+        avg_amount_20d_yuan: 558016271
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2019-05-06）"
+      - code: "159998"
+        name: "计算机ETF天弘"
+        track: "计算机"
+        listed_flag: unknown
+        avg_amount_20d_yuan: 87458529
+        in_local_price_panel: false
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "本地行情面板(297 只)未覆盖 ⇒ 阶段 1 须用 akshare 回溯补 2018 起 OHLCV/份额/IOPV；本地行情面板未覆盖 ⇒ 阶段 1 须 akshare 回溯补 2018 起 OHLCV"
+      - code: "512880"
+        name: "证券ETF国泰"
+        track: "证券"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 1558522339
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "515880"
+        name: "通信ETF国泰"
+        track: "通信"
+        first_date_local: "2019-09-06"
+        listed_flag: true
+        avg_amount_20d_yuan: 2998521853
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2019-09-06）"
+      - code: "512800"
+        name: "银行ETF华宝"
+        track: "银行"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 1186560881
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "515170"
+        name: "食品饮料ETF华夏"
+        track: "食品饮料"
+        first_date_local: "2021-01-13"
+        listed_flag: true
+        avg_amount_20d_yuan: 83893217
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2021-01-13）"
+  - bucket: cross_asset_defensive
+    title: "跨资产防御与海外宽基（6–10 只）"
+    count: 10
+    codes:
+      - code: "511090"
+        name: "三十年国债ETF"
+        track: "三十年国债"
+        listed_flag: false
+        in_local_price_panel: false
+        name_verified: false
+        source: "user_spec_name_only"
+        note: "规范点名品种；本地 universe/行情面板均无（债券型未纳入 2026-11-04 抓取候选集）⇒ 上市日期/份额/折溢价须由阶段 1 的 akshare 回溯核验"
+      - code: "511260"
+        name: "十年国债ETF"
+        track: "十年国债"
+        listed_flag: false
+        in_local_price_panel: false
+        name_verified: false
+        source: "user_spec_name_only"
+        note: "规范点名品种；本地 universe/行情面板均无（债券型未纳入 2026-11-04 抓取候选集）⇒ 上市日期/份额/折溢价须由阶段 1 的 akshare 回溯核验"
+      - code: "513330"
+        name: "恒生互联网ETF华夏"
+        track: "恒生互联网"
+        first_date_local: "2021-02-08"
+        listed_flag: true
+        avg_amount_20d_yuan: 1570946168
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2021-02-08）"
+      - code: "513130"
+        name: "恒生科技ETF华泰柏瑞"
+        track: "恒生科技"
+        first_date_local: "2021-06-01"
+        listed_flag: true
+        avg_amount_20d_yuan: 2008857553
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2021-06-01）；同赛道龙头为 513180 恒生科技ETF华夏（2021-05-25 更早 / 208,230 万更流动），513130 作为第 2 只龙头保留（per_track_max=2）"
+      - code: "513180"
+        name: "恒生科技ETF华夏"
+        track: "恒生科技"
+        first_date_local: "2021-05-25"
+        listed_flag: true
+        avg_amount_20d_yuan: 2082308582
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2021-05-25）"
+      - code: "513520"
+        name: "日经ETF华夏"
+        track: "日经225"
+        first_date_local: "2019-06-25"
+        listed_flag: true
+        avg_amount_20d_yuan: 263420732
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2019-06-25）"
+      - code: "513500"
+        name: "标普500ETF博时"
+        track: "标普500"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 394783308
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "513530"
+        name: "港股通红利ETF华泰柏瑞"
+        track: "港股红利"
+        first_date_local: "2022-04-25"
+        listed_flag: true
+        avg_amount_20d_yuan: 361071705
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2022-04-25）"
+      - code: "513100"
+        name: "纳指ETF国泰"
+        track: "纳斯达克100"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 535994582
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+      - code: "518880"
+        name: "黄金ETF华安"
+        track: "黄金"
+        first_date_local: "2018-01-02"
+        listed_flag: true
+        avg_amount_20d_yuan: 3287334240
+        in_local_price_panel: true
+        name_verified: true
+        source: "local_universe_csv_20261104"
+        note: "成立早且流动性强（面板起点 2018-01-02）"
+
+excluded_candidates:
+  # 同赛道未入选的次优品种（审计留痕，见 _universe_verification.csv 的 selected=N 行）
+  - code: "512500"
+    name: "中证500ETF华夏"
+    track: "中证500"
+    reason: "同一中证500指数次龙头"
+  - code: "159949"
+    name: "创业板50ETF华安"
+    track: "创业板"
+    reason: "创业板50 细分，避免重复"
+  - code: "159919"
+    name: "沪深300ETF嘉实"
+    track: "沪深300"
+    reason: "同一沪深300指数次龙头，流动性次之"
+  - code: "588080"
+    name: "科创50ETF易方达"
+    track: "科创50"
+    reason: "科创50 次龙头"
+  - code: "515980"
+    name: "人工智能ETF华富"
+    track: "人工智能"
+    reason: "人工智能次龙头，成立更早但流动性低"
+  - code: "159857"
+    name: "光伏ETF天弘"
+    track: "光伏"
+    reason: "光伏次龙头"
+  - code: "512710"
+    name: "军工龙头ETF富国"
+    track: "军工"
+    reason: "军工次龙头"
+  - code: "159929"
+    name: "医药ETF汇添富"
+    track: "医药"
+    reason: "医药次龙头，流动性低"
+  - code: "159995"
+    name: "芯片ETF华夏"
+    track: "半导体"
+    reason: "芯片细分，避免与半导体重复"
+  - code: "159980"
+    name: "有色ETF大成"
+    track: "有色金属"
+    reason: "有色次龙头"
+  - code: "562500"
+    name: "机器人ETF华夏"
+    track: "机器人"
+    reason: "机器人次龙头"
+  - code: "515650"
+    name: "消费50ETF富国"
+    track: "消费"
+    reason: "消费50 细分，避免重复"
+  - code: "159625"
+    name: "绿色电力ETF嘉实"
+    track: "电力"
+    reason: "绿色电力细分，避免重复"
+  - code: "512570"
+    name: "证券ETF易方达"
+    track: "证券"
+    reason: "证券次龙头，流动性低"
+  - code: "515020"
+    name: "银行ETF华夏"
+    track: "银行"
+    reason: "银行次龙头，流动性低"
+  - code: "159792"
+    name: "港股通互联网ETF富国"
+    track: "恒生互联网"
+    reason: "港股通互联网（与 513330 同主题）"
+  - code: "513650"
+    name: "标普500ETF南方"
+    track: "标普500"
+    reason: "标普500 次龙头，成立更晚"
+  - code: "159941"
+    name: "纳指ETF广发"
+    track: "纳斯达克100"
+    reason: "纳指100 次龙头，流动性更高但与 513100 同指数"
+  - code: "513390"
+    name: "纳指100ETF博时"
+    track: "纳斯达克100"
+    reason: "纳指100 次新龙头"
+  - code: "518800"
+    name: "黄金ETF国泰"
+    track: "黄金"
+    reason: "黄金次龙头（同赛道第 2 只已由 518880 占位）"
+
+disclosure:
+  - "本池**不含**任何按历史涨幅/收益率筛选的成分（V2 时代 e_covered 池的选池口径与此不同）"
+  - "跨资产桶（黄金/国债/海外）刻意**包含** V2 e_covered 池已剔除的资产 ⇒ 这是 V5 的核心增量之一"
+  - "511260/511090（国债 ETF）目前**仅有规范级证据**，无本地行情/份额数据 ⇒ 阶段 1 审计若拿不到，需降级或换券"
+  - "所有 avg_amount_20d 为 2026-11-04 快照值，仅用于**选池**；回测一律用 pit_masks 逐日重算"

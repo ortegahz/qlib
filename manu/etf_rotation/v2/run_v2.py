@@ -707,7 +707,10 @@ def stage_ablation(args: argparse.Namespace, out_dir: Path) -> dict:
         # 🔴 消融判定的打分栅格 = **信号栅格**（``SIGNAL_STRIDE_N_DAYS`` = 10 个交易日）。
         #    理由：已冻结的消融结论 ``ABLATION_WINNER = "ablate_roc5"`` 就是在这套栅格下判出来的
         #    （证据：``ablation_val/score_manifest_val_*.json`` 里
-        #    ``rebalance_every_n_days = 10``、``n_score_dates = 48``、区间 2022-01-11~2023-12-19）
+        #    ``rebalance_every_n_days = 10``、``n_score_dates = 46``、区间 2022-01-11~2023-11-21）
+        #    🔴 2026-12-03 更正（仅注释对齐，零算法改动）：原注释写的
+        #    「n_score_dates = 48、区间 2022-01-11~2023-12-19」是**裁剪前**（标签窗伸进测试段）的
+        #    **泄露窗口旧值** ⇒ **已作废**；引用只认现行 manifest（n=46 / 2022-01-11~2023-11-21）。
         #    ⇒ 这里必须用 10，重跑才**可复现**同一结论；
         #    （🔴 调仓节奏 cadence 是 ETF 层的独立维度（已进 val 段搜索空间），
         #      与这里的 S 层打分栅格是两件事，不许混用）

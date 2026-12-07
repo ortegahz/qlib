@@ -237,8 +237,12 @@ REVERSAL_FEATURE = "ROC5"
 #: 🔴 **默认口径 = 消融 ROC5**（用户 2026-11-17 纠正：默认应「消融 ROC5」，
 #:    ``baseline_full`` 降为**对照臂**）。
 #:    判定**只在 val(2022-01-01 ~ 2023-12-31)** 做（实测见
-#:    ``<V2 产物根>/ablation_choice.json``：ablate_roc5 RankIC 0.07540 / ICIR 0.6549
-#:    vs baseline_full 0.07492 / 0.6387，n=48 个截面）⇒ **测试段从未参与**。
+#:    ``<V2 产物根>/ablation_choice.json``：ablate_roc5 RankIC 0.072281 / ICIR 0.621707
+#:    vs baseline_full 0.070782 / 0.601433，n=46 个截面）⇒ **测试段从未参与**。
+#:    🔴 2026-12-03 更正（仅注释对齐，零算法改动）：原注释写的
+#:    「0.07540 / 0.6549 vs 0.07492 / 0.6387，n=48」是**裁剪前**（标签窗伸进测试段）的
+#:    **泄露窗口旧值**，产物在 ``_archive_pre_leakfix_20261117/ablation_choice_untrimmed_window.json``
+#:    ⇒ **已作废**；引用只认现行 ``ablation_choice.json``（n=46 / 0.072281）。
 DROPPED_FEATURES: tuple[str, ...] = (REVERSAL_FEATURE,)
 #: 🔴 消融决策的**冻结结论**（由 val 段判定后写死；改它 ⇒ 钉死测试必须转红）
 ABLATION_WINNER = "ablate_roc5"
