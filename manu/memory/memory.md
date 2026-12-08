@@ -10676,3 +10676,14 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
 
 - 本轮修复（2 个 V5 live 源文件 ＋ 新增 `v5/run_v5_live_daily.sh`）＋ memory 三层 ＝ commit **`4d5c49c0`**（`fix(v5): 丢弃 live 回溯行防盘中价污染 + 每日跑批包装绑 ak env`），已 push 到 **`ortegahz/manu_dev_v0`**（`da77cddd..4d5c49c0`，远端 `refs/heads/manu_dev_v0` 复核 = `4d5c49c0`）；本补记自身是其后继提交。
 - 未入库（**别的会话产物，刻意不夹带**）：`manu/AGENTS.md`、`manu/memory/rules.md`、`manu/skills/REGISTRY.md`、`manu/tools/mmx_quota_router.py` 等的改动，以及 `manu/memory/archive/rules.md.bak.20261208_*`（已归档改名，闸门已绿，仍 untracked）。
+
+## 2026-12-08 续二 · 🪪 **执行卡改造：新增 §0「一眼可读」（结论 ＋ 买卖清单 ＋ 执行后持仓 ＋ 两层意思分开看）**（已 commit/push）
+
+- **用户诉求（2026-12-08）**：「你的执行卡不够直观，请修改，类似这样，让我一眼就知道要买什么卖什么，执行以后的持仓状态等。**注意把股票名字写上**，要不我不知道股票是什么。」
+- **改动（`v5/probes/run_v5_live_card.py`，host 先改 → sync → md5 双侧一致）**：
+  1. 卡面最前面新增 **`## 0. 一眼可读：今天要做什么`**：① **结论**（非锚点 ⇒ 「今天没有任何实际调仓建议 ⇒ 券商账户零操作」＋原因＋「下面两张表是模拟，不得照单下单」；锚点日 ⇒ 另一套措辞，且仍标注 V5 未拍板不得下单）；② **A. 买卖清单**（`标的（代码 + 名称）`｜动作｜股数｜参考价｜预计成交价｜预计金额｜佣金｜**当前市值 → 目标市值**｜**原因说明（带算式）**）；③ **B. 执行后持仓状态**（执行前/后股数、执行后市值、执行后权重、目标权重、**差额 pp**、说明）；④ **两层意思分开看**（「如果按卡面（模拟）执行」vs「**你今天实际要做的**」）。
+  2. **名称全表**：`universe_names()`（候选池 44 只 `code → 名称`）写进 `doc["names"]` ⇒ §0/§3/§5/§6/§7 **每张表都带名称**（原来 §6 订单表只有代码、且 `names` 只来自 Top-10 ⇒ Top-10 之外会「（见名称表）」）。
+  3. **执行后状态可审计**：`build_post_execution(doc)` 写进 `doc["post_execution"]`（市值用信号日收盘价、现金用卡面 `cash_after_yuan` ⇒ 口径差异在 `note` 里披露）；`_order_reason()` 把 `below_lot_size` / `below_min_trade_amount` 翻译成带算式的人话。
+  4. 顺带修 §1 渲染 bug（`**今日是否锚点** | ****否****` → `**否**`）＋ §0 加脚注：「跳过」行的股数/金额是**被门槛拦下的拟下单量**，实际不成交。
+- **验证**：用 12-07 现成卡 JSON 做**离线渲染自检**（不落盘）→ 再用 `run_v5_live_daily.sh` 全链实跑（TS `20261208_105255`，rc0..rc3 全 0、`szse_snapshot_ok=true`）；**新卡 vs 上一版 12 核心字段逐位一致**（只多 `names` 44 只 ＋ `post_execution` 3 行，`nav_after=30368.90`）；canonical md5 `5d8552a8…`，旧 canonical 归档 `_archive/20261207_20261208_105406`；深市 `shares_szse_snapshot` 9/9；隔离探针 **17 PASS / 0 FAIL**；阶段 5 冻结 **12 件零漂移**。
+- 🔴 **口径没变**：§0 只是把**同一份** `orders` / `targets_today` / `cash_after` 重新排版＋补名称与执行后推演，**没有新增任何决策逻辑**（12 字段逐位一致即铁证）。

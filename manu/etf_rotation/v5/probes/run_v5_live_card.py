@@ -88,6 +88,111 @@ def read_live_backfill_dropped() -> dict:
         return {}
 
 
+def universe_names() -> dict:
+    """候选池 44 只的 `code → 名称` 全表（🔴 卡面**每张表都必须带名称**，不许只给代码）。
+
+    `top_candidates` 只有 Top-10 ⇒ 持仓/订单里出现 Top-10 之外的代码就会「（见名称表）」。
+    """
+    try:
+        return {str(u["code"]).zfill(6): str(u.get("name") or "").strip()
+                for u in C.load_universe()}
+    except Exception:
+        return {}
+
+
+def build_post_execution(doc: dict) -> dict:
+    """按本卡订单**模拟**执行后的持仓/现金状态（供卡面 §0 与 JSON 审计共用）。
+
+    🔴 口径：市值一律用**信号日收盘价（ref_price）**；现金用卡面 `cash_after_yuan`
+    （它已按**含滑点的预计成交价 + 佣金**扣过）⇒ 两者相加 ≈ `nav − 佣金 − 滑点`，
+    与「按真实开盘价成交」会有小幅差异，**必须在卡面披露**。
+    """
+    ac = doc["account"]
+    nav = float(ac["nav_yuan"])
+    cash0 = float(ac["cash_available_yuan"])
+    holdings = {str(k): int(v) for k, v in (ac.get("holdings") or {}).items()}
+    targets = {str(k): float(v) for k, v in (doc.get("targets_today") or {}).items()}
+    orders = {str(o["code"]): o for o in (doc.get("orders") or [])}
+    rows: list[dict] = []
+    for code in sorted(set(holdings) | set(targets) | set(orders)):
+        o = orders.get(code) or {}
+        cur = int(o.get("current_shares", holdings.get(code, 0)) or 0)
+        side = str(o.get("side") or "hold")
+        sh = int(o.get("shares") or 0)
+        skipped = bool(o.get("skipped_reason"))
+        d = 0 if skipped else (sh if side == "buy" else (-sh if side == "sell" else 0))
+        post = cur + d
+        ref = o.get("ref_price")
+        ref = float(ref) if ref is not None else None
+        cur_val = o.get("current_value")
+        cur_val = float(cur_val) if cur_val is not None else ((ref or 0.0) * cur)
+        post_val = (ref * post) if ref is not None else None
+        tw = float(targets.get(code, 0.0))
+        rows.append({
+            "code": code,
+            "side": side,
+            "current_shares": cur,
+            "delta_shares": int(d),
+            "post_shares": int(post),
+            "ref_price": ref,
+            "current_value": round(cur_val, 2),
+            "post_value": (round(post_val, 2) if post_val is not None else None),
+            "target_weight": round(tw, 6),
+            "target_value": round(nav * tw, 2),
+            "executed": bool((not skipped) and d != 0),
+            "skipped_reason": str(o.get("skipped_reason") or ""),
+        })
+    cash_after = float(doc.get("cash_after_yuan", cash0))
+    equity_after = float(sum(r["post_value"] or 0.0 for r in rows))
+    nav_after = equity_after + cash_after
+    for r in rows:
+        pw = ((r["post_value"] or 0.0) / nav_after) if nav_after else None
+        r["post_weight"] = (round(pw, 6) if pw is not None else None)
+        r["weight_gap_pp"] = (round((pw - r["target_weight"]) * 100, 2)
+                              if pw is not None else None)
+    return {
+        "note": ("按本卡订单**模拟**执行后的状态；市值用**信号日收盘价**，现金用卡面 cash_after"
+                 "（已含滑点+佣金）⇒ 与「按下一交易日开盘价真实成交」会有小幅差异。"),
+        "cash_before_yuan": round(cash0, 2),
+        "cash_after_yuan": round(cash_after, 2),
+        "equity_after_yuan": round(equity_after, 2),
+        "nav_after_yuan": round(nav_after, 2),
+        "expected_commission_yuan": float(doc.get("expected_commission_yuan") or 0.0),
+        "rows": rows,
+    }
+
+
+def _order_reason(o: dict, cfg: dict) -> str:
+    """把订单的机器原因翻译成人能一眼看懂的话（带算式）。"""
+    lot = int(cfg["lot_size"])
+    min_amt = float(cfg["min_trade_amount_yuan"])
+    ref = o.get("ref_price")
+    ref = float(ref) if ref is not None else float("nan")
+    delta = float(o.get("delta_value") or 0.0)
+    sh = int(o.get("shares") or 0)
+    amt = float(o.get("amount") or 0.0)
+    reason = str(o.get("skipped_reason") or "")
+    if "below_lot_size" in reason:
+        return ("单价 %.3f 元 ⇒ 1 手 = %d 股 × %.3f = **%.2f 元** > 目标配额 %.2f 元 ⇒ "
+                "**不足 1 手，自动保留为现金**" % (ref, lot, ref, lot * ref,
+                                            float(o.get("target_value") or 0.0)))
+    if "below_min_trade_amount" in reason:
+        return ("仓位缺口 %.2f 元 → %d 股 = **%.2f 元** < 单笔 %.0f 元最小交易门槛 ⇒ "
+                "**自动跳过微调（省佣金）**" % (delta, sh, amt, min_amt))
+    if reason:
+        return reason
+    if o.get("side") == "buy":
+        return ("仓位缺口 %.2f 元 ≥ 单笔 %.0f 元门槛 ⇒ 按 %d 股向下取整**买 %d 手**"
+                "（约 %.2f 元，佣金 %.2f 元）"
+                % (delta, min_amt, lot, sh // lot if lot else sh, amt,
+                   float(o.get("commission") or 0.0)))
+    if o.get("side") == "sell":
+        return ("超出目标 %.2f 元 ⇒ 按 %d 股向下取整**卖 %d 手**（约 %.2f 元，佣金 %.2f 元）"
+                % (abs(delta), lot, sh // lot if lot else sh, amt,
+                   float(o.get("commission") or 0.0)))
+    return "已在目标内 ⇒ **不动**"
+
+
 def pit_train_end(cal: list[str], signal_date: str) -> str:
     """与 walkforward.build_fold_specs 同口径：标签窗口末端 <= 信号日前一交易日。"""
     idx = {d: i for i, d in enumerate(cal)}
@@ -210,6 +315,17 @@ def render_markdown(doc: dict) -> str:
     gs = doc["gate_state"]
     ac = doc["account"]
     cfg = doc["config"]
+    # 🔴 **每张表都必须带名称**（用户 2026-12-08 要求：「把股票名字写上，要不我不知道股票是什么」）
+    names = dict(doc.get("names") or {})
+    for r in doc.get("top_candidates") or []:
+        names.setdefault(str(r["code"]), str(r.get("name") or ""))
+
+    def nm(code: str) -> str:
+        n = (names.get(str(code)) or "").strip()
+        return n if n else "（名称表未收录）"
+
+    pe = doc.get("post_execution") or build_post_execution(doc)
+    is_anchor = bool(a["is_anchor_today"])
     L: list[str] = []
     L.append("# V5 full 执行卡（研发分支 · 仅供参考 · **不得直接下单**）")
     L.append("")
@@ -220,13 +336,108 @@ def render_markdown(doc: dict) -> str:
     L.append("- 🔴 **闲置现金一律留现金**（账户已开零钱自动理财）：**不强制买黄金/国债**；"
              "本卡**不含**任何「把闲钱买进 518880 / 511260」的指令。")
     L.append("")
+    # ============================ §0 一眼可读 ============================
+    L.append("## 0. 一眼可读：今天要做什么（结论 ＋ 买卖清单 ＋ 执行后持仓）")
+    L.append("")
+    L.append("### 结论")
+    L.append("")
+    if is_anchor:
+        L.append("- **今天是调仓锚点日** ⇒ 下面是**可执行**的调仓清单（**先卖后买**）。")
+        L.append("- 🔴 但 V5 尚未经用户拍板切换实盘 ⇒ **仍不得直接下单**；拍板后才照单执行。")
+    else:
+        L.append("- **今天没有任何实际调仓建议 ⇒ 券商账户零操作（原地不动、不下单）。**")
+        L.append("- 原因：信号日 `%s` **不是**调仓锚点日（上一锚点 `%s`，下一锚点 **`%s`**）"
+                 "⇒ 本卡是例行体检的**诊断卡**。"
+                 % (doc["asof"], a["last_anchor"], a["next_anchor_estimate"]))
+        L.append("- 下面两张表是「**假设今天是锚点日**」的**模拟**结果，仅供对照，**不得照单下单**。")
+    L.append("")
+    L.append("### A. 买卖清单（%s）" % ("可执行" if is_anchor else "模拟 · 不得下单"))
+    L.append("")
+    L.append("| 标的（代码 + 名称） | 动作 | 股数 | 参考价 | 预计成交价 | 预计金额 | 佣金 | 当前市值 → 目标市值 | 原因说明 |")
+    L.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |")
+    for o in doc["orders"]:
+        skipped = bool(o.get("skipped_reason"))
+        if skipped:
+            act = "跳过（不买）" if o["side"] == "buy" else "跳过（不卖）"
+        else:
+            act = {"buy": "**买入**", "sell": "**卖出**", "hold": "不动"}.get(o["side"], o["side"])
+        L.append("| `%s` %s | %s | %s | %s | %s | %.2f | %.2f | %.2f → %.2f | %s |"
+                 % (o["code"], nm(o["code"]), act,
+                    ("{:,}".format(int(o["shares"]))) if o.get("shares") else "—",
+                    ("%.3f" % o["ref_price"]) if o.get("ref_price") is not None else "—",
+                    ("%.4f" % o["exec_price"]) if o.get("exec_price") is not None else "—",
+                    float(o.get("amount") or 0.0), float(o.get("commission") or 0.0),
+                    float(o.get("current_value") or 0.0), float(o.get("target_value") or 0.0),
+                    _order_reason(o, cfg)))
+    L.append("")
+    L.append("- 现金：%.2f 元 → **%.2f 元**；预计佣金合计 **%.2f 元**。"
+             % (pe["cash_before_yuan"], pe["cash_after_yuan"], pe["expected_commission_yuan"]))
+    L.append("- 🔴 「跳过」行的股数/金额是**被门槛拦下的拟下单量**，**实际不成交**；"
+             "只有「买入/卖出」行才是会真的下单的量。")
+    L.append("- 参考价 = **信号日 `%s` 收盘价**；**实际成交价 = 下一交易日开盘价** ⇒ 真实金额会有小幅差异。"
+             % doc["asof"])
+    L.append("")
+    L.append("### B. 执行后持仓状态（%s）" % ("可执行" if is_anchor else "模拟"))
+    L.append("")
+    L.append("| 标的（代码 + 名称） | 执行前股数 | 执行后股数 | 执行后市值 | 执行后权重 | 目标权重 | 差额 | 说明 |")
+    L.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+    for r in pe["rows"]:
+        if r["executed"]:
+            note = "**已执行**"
+        elif r["skipped_reason"]:
+            note = "跳过：%s" % r["skipped_reason"]
+        else:
+            note = "不动"
+        L.append("| `%s` %s | %s | **%s** | %s | %s | %.4f | %s | %s |"
+                 % (r["code"], nm(r["code"]),
+                    "{:,}".format(r["current_shares"]), "{:,}".format(r["post_shares"]),
+                    ("%.2f" % r["post_value"]) if r["post_value"] is not None else "—",
+                    ("%.4f" % r["post_weight"]) if r["post_weight"] is not None else "—",
+                    r["target_weight"],
+                    ("%+.2f pp" % r["weight_gap_pp"]) if r["weight_gap_pp"] is not None else "—",
+                    note))
+    L.append("")
+    L.append("- 现金（闲置现金**留现金**，不买货币/黄金/国债）：%.2f 元 → **%.2f 元**。"
+             % (pe["cash_before_yuan"], pe["cash_after_yuan"]))
+    L.append("- 执行后总资产（按信号日收盘价估算）：**%.2f 元**（执行前 %.2f 元；差额＝佣金＋滑点）。"
+             % (pe["nav_after_yuan"], ac["nav_yuan"]))
+    L.append("- 🔴 被门槛跳过的标的**不会追买** ⇒ 执行后权重**不等于**目标权重，差额部分**留在现金**。")
+    L.append("")
+    L.append("### 两层意思分开看")
+    L.append("")
+    ex = [o for o in doc["orders"]
+          if not o.get("skipped_reason") and int(o.get("shares") or 0) > 0]
+    sim = "" if is_anchor else "（模拟）"
+    if ex:
+        parts = ["`%s` %s **%s %s 股**（约 %.2f 元，佣金 %.2f 元）"
+                 % (o["code"], nm(o["code"]),
+                    "买入" if o["side"] == "buy" else "卖出",
+                    "{:,}".format(int(o["shares"])), float(o.get("amount") or 0.0),
+                    float(o.get("commission") or 0.0)) for o in ex]
+        L.append("1. **如果按卡面%s执行**：只有 %s；执行后可用现金 %.2f → **%.2f 元**。"
+                 % (sim, "；".join(parts), pe["cash_before_yuan"], pe["cash_after_yuan"]))
+    else:
+        L.append("1. **如果按卡面%s执行**：**没有任何可执行订单**（全部被整手/最小金额门槛跳过）"
+                 "⇒ 持仓与现金**完全不变**。" % sim)
+    if is_anchor:
+        L.append("2. **你今天实际要做的**：今天是锚点日，但 V5 尚未拍板切换实盘 ⇒ **先别下单**；"
+                 "拍板后按 §6 订单**先卖后买**执行。")
+    else:
+        hold_txt = "、".join(
+            "`%s` %s **%s 股**" % (c, nm(c), "{:,}".format(int(sh)))
+            for c, sh in sorted((ac.get("holdings") or {}).items()))
+        L.append("2. **你今天实际要做的**：**券商账户零操作** —— 继续持有 %s ＋ 现金 **%.2f 元**"
+                 "（零钱自动理财），等 **`%s`** 锚点日出正式执行卡再照单下单。"
+                 % (hold_txt or "（当前无持仓）", ac["cash_available_yuan"],
+                    a["next_anchor_estimate"]))
+    L.append("")
     L.append("## 1. 今日是否为调仓锚点日")
     L.append("")
     L.append("| 项 | 值 |")
     L.append("| --- | --- |")
     L.append("| 锚点网格 | 全交易日历 `cal[::%d]`（锚首日 = 日历首日），共 %d 个 |"
              % (cfg["rebalance_every_n_days"], a["n_anchors_total"]))
-    L.append("| **今日是否锚点** | **%s** |" % ("是" if a["is_anchor_today"] else "**否**"))
+    L.append("| **今日是否锚点** | **%s** |" % ("是" if a["is_anchor_today"] else "否"))
     L.append("| 上一锚点 | `%s` |" % a["last_anchor"])
     L.append("| 下一锚点（外推） | `%s`（%s） |" % (a["next_anchor_estimate"], a["next_anchor_note"]))
     L.append("| **本次性质** | %s |" % a["action_today"])
@@ -266,7 +477,6 @@ def render_markdown(doc: dict) -> str:
     L.append("")
     L.append("| 代码 | 名称 | 股数 | 现价 | 市值 | 权重 | 核对 |")
     L.append("| --- | --- | ---: | ---: | ---: | ---: | --- |")
-    names = {r["code"]: r["name"] for r in doc["top_candidates"]}
     for code, sh in ac["holdings"].items():
         px = None
         for o in doc["orders"]:
@@ -274,7 +484,7 @@ def render_markdown(doc: dict) -> str:
                 px = o["ref_price"]
         mv = (px or 0.0) * sh
         L.append("| `%s` | %s | %d | %.3f | %.2f | %.4f | ✓ 名称表一致 |"
-                 % (code, names.get(code, "（见名称表）"), sh, px or 0.0, mv,
+                 % (code, nm(code), sh, px or 0.0, mv,
                     ac["holdings_weight"].get(code, 0.0)))
     L.append("")
     L.append("## 4. 门控状态（%s）" % doc["asof"])
@@ -303,7 +513,7 @@ def render_markdown(doc: dict) -> str:
     L.append("| --- | --- | ---: | ---: | ---: |")
     for code, w in sorted(doc["targets_today"].items(), key=lambda kv: -kv[1]):
         L.append("| `%s` | %s | %.4f | %.2f | %.4f |"
-                 % (code, names.get(code, ""), w, ac["nav_yuan"] * w,
+                 % (code, nm(code), w, ac["nav_yuan"] * w,
                     ac["holdings_weight"].get(code, 0.0)))
     L.append("")
     L.append("> 说明：`parked_weight = %.4f`、`structural_parked_weight = %.4f` ⇒ "
@@ -313,11 +523,12 @@ def render_markdown(doc: dict) -> str:
     L.append("")
     L.append("## 6. 订单（**诊断用；今日非锚点 ⇒ 不得下单**）")
     L.append("")
-    L.append("| 代码 | 方向 | 股数 | 参考价 | 预计成交价（含滑点） | 预计金额 | 预计佣金 | 跳过/不动作理由 |")
-    L.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |")
+    L.append("| 代码 | 名称 | 方向 | 股数 | 参考价 | 预计成交价（含滑点） | 预计金额 | 预计佣金 | 跳过/不动作理由 |")
+    L.append("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |")
     for o in doc["orders"]:
-        L.append("| `%s` | %s | %s | %s | %s | %.2f | %.2f | %s |"
-                 % (o["code"], {"buy": "买入", "sell": "卖出", "hold": "不动"}.get(o["side"], o["side"]),
+        L.append("| `%s` | %s | %s | %s | %s | %s | %.2f | %.2f | %s |"
+                 % (o["code"], nm(o["code"]),
+                    {"buy": "买入", "sell": "卖出", "hold": "不动"}.get(o["side"], o["side"]),
                     o["shares"] if o["shares"] else "—",
                     ("%.3f" % o["ref_price"]) if o["ref_price"] is not None else "—",
                     ("%.4f" % o["exec_price"]) if o["exec_price"] is not None else "—",
@@ -332,10 +543,10 @@ def render_markdown(doc: dict) -> str:
     L.append("")
     pa = doc["prev_anchor"]
     if pa.get("targets"):
-        L.append("| 代码 | 目标权重 |")
-        L.append("| --- | ---: |")
+        L.append("| 代码 | 名称 | 目标权重 |")
+        L.append("| --- | --- | ---: |")
         for code, w in sorted(pa["targets"].items(), key=lambda kv: -kv[1]):
-            L.append("| `%s` | %.4f |" % (code, w))
+            L.append("| `%s` | %s | %.4f |" % (code, nm(code), w))
         L.append("")
         L.append("- 该锚点用**独立的 PIT 训练边界** `%s`（不用今天的模型，避免前视）。"
                  % pa.get("train_end_pit"))
@@ -534,6 +745,9 @@ def main(argv=None) -> int:
         "expected_commission_yuan": round(total_comm, 2),
         "log_tail": LOG[-40:],
     }
+    # 🔴 名称全表 ＋ 执行后状态：进 JSON（可审计）再由 render_markdown 渲染成 §0
+    doc["names"] = universe_names()
+    doc["post_execution"] = build_post_execution(doc)
     (out_dir / "v5_live_card.json").write_text(json.dumps(doc, ensure_ascii=False, indent=2, default=str))
     top.to_csv(out_dir / "v5_live_top_candidates.csv", index=False)
     (out_dir / "v5_live_card.md").write_text(render_markdown(doc))
