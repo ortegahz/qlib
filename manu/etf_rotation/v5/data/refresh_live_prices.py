@@ -130,6 +130,27 @@ def main(argv=None) -> int:
     panel = panel[panel["code"].isin(set(codes))].copy()
     have_panel = panel[PRICE_COLS].drop_duplicates(subset=["date", "code"], keep="last")
 
+    # 🔴 **live 侧回溯行不可当「已有历史」（2026-12-08 修 · 缺陷定性）**
+    #    V5 宽表里**晚于封存事实源最后一日**（sealed_date = 本地 qfq 面板 date_max）的行，是
+    #    2026-12-04 那次 live 侧东财回溯的产物，其中 asof 行是 **14:08 盘中快照**：
+    #      实测 159998 面板 0.840 vs 腾讯收盘 0.833（偏差 0.84%）｜
+    #           516970 面板 0.958 vs 腾讯收盘 0.955（偏差 0.31%）
+    #    后果有两条：① 污染重叠区源间比值（159998 spread 0.0083 > 5e-3 ⇒ fail-closed 整轮跑不了）；
+    #    ② 更糟 —— 盘中价会被当收盘价写进 live 面板（516970 偏差 0.31% < 5e-3 ⇒ 旧判据抓不到，
+    #    属**静默错数据**）。原逻辑只在 `hist.max == asof` 时丢 asof 行 ⇒ **asof 一旦晚于宽表最后一日
+    #    就整段漏掉**（12-07 那轮就是这么挂的）。
+    #    ⇒ 一律丢弃「晚于 sealed_date 的宽表行」，这段缺口全部改由腾讯收盘提供（实测 11-11~12-03
+    #      的东财回溯行与腾讯逐日一致，替换不改变数值）。
+    sealed_date = str(base["date"].max()) if len(base) else ""
+    live_mask = have_panel["date"] > sealed_date if sealed_date else False
+    n_live_rows = int(live_mask.sum()) if sealed_date else 0
+    live_codes = sorted(set(have_panel.loc[live_mask, "code"])) if n_live_rows else []
+    if n_live_rows:
+        log("🔴 丢弃 V5 宽表里晚于封存日 %s 的 live 侧回溯行：%d 行 / %d 只 %s"
+            "（含 12-04 盘中快照 ⇒ 改由腾讯收盘提供）"
+            % (sealed_date, n_live_rows, len(live_codes), live_codes))
+        have_panel = have_panel[~live_mask].copy()
+
     # ---------------- 2. 逐只取腾讯 qfq / raw ----------------
     start = OVERLAP_START.replace("-", "")
     end = asof.replace("-", "")
@@ -334,6 +355,15 @@ def main(argv=None) -> int:
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "asof": asof,
         "source": "akshare.stock_zh_a_hist_tx (腾讯) —— 绕开东财 push2 限流",
+        "live_backfill_dropped": {
+            "sealed_date": sealed_date,
+            "rows": n_live_rows,
+            "codes": live_codes,
+            "reason": ("V5 宽表里晚于封存日的行是 12-04 live 侧东财回溯产物，其中 asof 行是 14:08 "
+                       "盘中快照（159998 0.840 vs 腾讯 0.833；516970 0.958 vs 腾讯 0.955）⇒ "
+                       "既会污染重叠区源间比值判据，也会把盘中价当收盘价写进 live 面板 ⇒ 一律丢弃，"
+                       "缺口段改由腾讯收盘提供。"),
+        },
         "volume_unit_note": "腾讯 volume 单位=股；本地面板单位=手 ⇒ 落盘前 ÷100（实测比值恒 100）",
         "amount_unit_note": "两源 amount 单位一致（元），实测比值 1.0000",
         "reanchor_note": ("缺口内发生除权的 code，其全部历史 OHLC 统一乘以该次除权调整因子 F，"

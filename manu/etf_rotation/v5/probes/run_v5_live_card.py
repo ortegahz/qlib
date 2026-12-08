@@ -74,6 +74,20 @@ def load_live_features() -> pd.DataFrame:
     return df.sort_values(["date", "code"], kind="mergesort").reset_index(drop=True)
 
 
+def read_live_backfill_dropped() -> dict:
+    """读 refresh_live_prices 的 manifest，把「丢弃 live 侧回溯行」的事实带进交付面。
+
+    🔴 铁律「降级/口径事实必须进交付面」：只写进刷新日志 = 用户看不到。
+    """
+    p = C.V5_DATASET_ROOT / "live" / "refresh_live_prices.manifest.json"
+    if not p.is_file():
+        return {}
+    try:
+        return json.loads(p.read_text()).get("live_backfill_dropped") or {}
+    except Exception:
+        return {}
+
+
 def pit_train_end(cal: list[str], signal_date: str) -> str:
     """与 walkforward.build_fold_specs 同口径：标签窗口末端 <= 信号日前一交易日。"""
     idx = {d: i for i, d in enumerate(cal)}
@@ -239,12 +253,13 @@ def render_markdown(doc: dict) -> str:
              % (fi.get("alpha"), float(fi.get("valid_ic", float("nan"))), fi.get("n_train_rows")))
     L.append("| 特征（8 个） | `%s` |" % "`, `".join(doc["model"]["features"]))
     L.append("")
-    L.append("## 3. 账户（用户 2026-12-04 收盘后截图，权威）")
+    L.append("## 3. 账户（口径逐项披露 · NAV 来源见下表）")
     L.append("")
     L.append("| 项 | 值 |")
     L.append("| --- | --- |")
     L.append("| 总资产（NAV） | %.2f 元 |" % ac["nav_yuan"])
     L.append("| **可用现金（现金理财 T+0）** | **%.2f 元** |" % ac["cash_available_yuan"])
+    L.append("| **NAV / 现金 / 持仓 来源** | %s |" % ac.get("nav_source", "未声明"))
     L.append("| 参考价来源 | %s |" % ac["ref_price_source"])
     L.append("")
     L.append("持仓代码核对（用 V5 候选池名称表 + 现价×股数双向校验）：")
@@ -352,6 +367,14 @@ def render_markdown(doc: dict) -> str:
     L.append("- 缺口内两只除权（`510050@2026-12-02`、`513530@2026-11-16`）已按重叠区比值统一重锚，"
              "避免除权日假跳变（V5 的 qfq 特征全是比值 ⇒ 尺度不变，特征值不受影响）。")
     L.append("- 冻结面板/特征表（阶段 5 指纹）**逐字节未动**；本次刷新只写 `<DATASET_ROOT>/v5/live/`。")
+    # 🔴 live 侧回溯行丢弃事实（2026-12-08 修）——必须进交付面，不能只进日志
+    drop = doc.get("live_backfill_dropped") or {}
+    if drop.get("rows"):
+        L.append("- 🔴 **本次刷新丢弃了 V5 宽表里晚于封存日 `%s` 的 live 侧回溯行 %d 行 / %d 只**（%s）"
+                 "：其中 asof 行是 14:08 盘中快照 ⇒ 改由腾讯收盘提供（`refresh_live_prices.manifest.json`"
+                 " 的 `live_backfill_dropped`）。" % (drop.get("sealed_date"), drop.get("rows", 0),
+                                                 len(drop.get("codes") or []),
+                                                 "、".join("`%s`" % c for c in (drop.get("codes") or []))))
     L.append("")
     return "\n".join(L) + "\n"
 
@@ -363,6 +386,8 @@ def main(argv=None) -> int:
     ap.add_argument("--holding", action="append", default=[],
                     help="当前持仓 code:shares（可重复）")
     ap.add_argument("--out-dir", default="")
+    ap.add_argument("--nav-source", default="",
+                    help="NAV/现金/持仓 的来源口径（进卡面披露；缺省=未声明）")
     args = ap.parse_args(argv)
 
     asof = str(args.asof)
@@ -494,8 +519,11 @@ def main(argv=None) -> int:
             "cash_available_yuan": cash,
             "holdings": holdings,
             "holdings_weight": {k: round(v, 6) for k, v in holdings_w.items()},
+            "nav_source": (str(args.nav_source).strip()
+                           or "未声明（调用方未传 --nav-source）"),
             "ref_price_source": "信号日 %s 收盘价（实际执行价为**下一交易日开盘价**，本卡仅作参考）" % asof,
         },
+        "live_backfill_dropped": read_live_backfill_dropped(),
         "gate_state": a,
         "targets_today": targets,
         "prev_anchor": {"date": last_anchor, "train_end_pit": prev_train_end,
