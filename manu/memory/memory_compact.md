@@ -3063,3 +3063,5 @@ bash manu/etf_rotation/run_pipeline.sh --asof 2026-11-03
 - 🧰 **新增 `v5/run_v5_live_daily.sh`**：**STEP0 用 ak env 跑 `data/fetch_szse_snapshot.py`**（ql env 无 openpyxl ⇒ 原本静默跳过 ⇒ 12-07 那轮 `shares_szse_snapshot` 0/44）→ 刷新（ak）→ 建表（ql）→ 出卡（ql）→ 归档旧 canonical ＋ 快照 `live_data/` ＋ 更新 canonical ＋ md5。STEP0 失败只披露不阻断（已取证：该列只被 panel 引用、features/卡不用，`listed_date`/`pit_eligible` 44/44 与深市 9/9 非空）。
 - 🔁 **复跑 TS `20261208_104538`**：rc 全 0、`szse_snapshot_ok=true`；**新卡 vs 上一版 12 字段逐位一致**（仅 `generated_at` 不同）⇒ 深市份额不改卡面；深市 `shares_szse_snapshot` **9/9**、`shares_source=szse_snapshot`；canonical md5 `57d680c1…`；隔离探针 17 PASS、冻结 12 件零漂移。
 - 🏦 券商端零操作（非锚点日）：`512800` 7,700 ＋ `512890` 4,200 ＋ 现金 18,145.57 静默至 **2026-12-28**。
+
+- 📦 **版本封存**：本轮修复 ＋ memory 三层 ＝ commit **`4d5c49c0`**，已 push 到 **`ortegahz/manu_dev_v0`**（`da77cddd..4d5c49c0`，远端复核一致）；别的会话的改动与两份 `rules.md.bak.20261208_*` **刻意未夹带**（仍 untracked）。

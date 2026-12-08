@@ -10671,3 +10671,8 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
 - 深市 `shares_szse_snapshot` **9/9**、`shares_source=szse_snapshot`（上一版 0/44）。
 - canonical 已更新（md5 `57d680c1…` ＝ 新快照），旧 canonical 归档 `_archive/20261207_20261208_104652`；隔离探针 **17 PASS / 0 FAIL**；阶段 5 冻结 **12 件 md5 零漂移**。
 - 🏦 **券商端零操作**：12-07 非锚点日 ⇒ 持仓 `512800` 7,700 ＋ `512890` 4,200 ＋ 现金 18,145.57 静默持有至 **2026-12-28** 锚点日。
+
+### 四、📦 版本封存（补记 · 2026-12-08）
+
+- 本轮修复（2 个 V5 live 源文件 ＋ 新增 `v5/run_v5_live_daily.sh`）＋ memory 三层 ＝ commit **`4d5c49c0`**（`fix(v5): 丢弃 live 回溯行防盘中价污染 + 每日跑批包装绑 ak env`），已 push 到 **`ortegahz/manu_dev_v0`**（`da77cddd..4d5c49c0`，远端 `refs/heads/manu_dev_v0` 复核 = `4d5c49c0`）；本补记自身是其后继提交。
+- 未入库（**别的会话产物，刻意不夹带**）：`manu/AGENTS.md`、`manu/memory/rules.md`、`manu/skills/REGISTRY.md`、`manu/tools/mmx_quota_router.py` 等的改动，以及 `manu/memory/archive/rules.md.bak.20261208_*`（已归档改名，闸门已绿，仍 untracked）。
