@@ -54,3 +54,19 @@
 - **禁止**在 Skill 正文写具体实验历史、具体指标数字、具体某次 trial 的结论 ⇒ 那些属于 memory。
 - **禁止**在 Skill 正文写「铁律」原文 ⇒ 铁律属于 `manu/memory/rules.md`，Skill 引用其编号即可。
 - 新增后**必须**在本文件 §1 登记，并在 `manu/memory/memory.md` §4.1 专题档索引里留一行。
+
+
+## 5. 已迁出到 `workspace/skills` 的 skill（2026-12-08）
+
+| name | 唯一真值 | 本目录副本 | 纪律 |
+|:--|:--|:--|:--|
+| `mmx-quota-router` | `workspace/skills/mmx-quota-router/SKILL.md`（`2de58f7e6bf7…`） | 🔴 落后镜像（`d59f341edd11…`） | 禁止部署 / 编辑 / 执行；唯一入口 = `mmx-quota-router`（→ `qlib/manu/tools/mmx_quota_router.py`） |
+| `codex-minimax-config` | `workspace/skills/codex-minimax-config/SKILL.md`（`ff6d92edd568…`） | 同源镜像 | 禁止部署 / 编辑；要改改 `workspace/skills` |
+
+> 本文件 §1 的「单一真值 = `manu/skills/<name>/SKILL.md`」只适用于**工程专属** skill（当前只有 `qlib-smtp-mail`）。
+
+## 6. 工程专属 skill 的部署（2026-12-08）
+
+- 白名单脚本：`bash manu/skills/install_project_skills.sh [--check]`（只装 `qlib-smtp-mail`，绝不装上面两个镜像）。
+- 目标根：`qlib/.codex/skills/`（cwd=qlib 时生效）+ `~/.codex/skills/`（任意 cwd 生效）+ `~/.minimax/skills/`（存在才装）。
+- 发现规则实测与总地图：`workspace/AGENTS.md`「有效 skill 位置与同步（qlib / yolo / skills 工程）」。

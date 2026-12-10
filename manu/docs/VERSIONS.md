@@ -43,3 +43,14 @@
 - 🔴 **V5 不得 import** `v1/v2/v3/v4` 的可执行模块（工具层可只读读它们的**产物 csv**）；
   对照基线一律读 **V2 冻结产物**（`runs/…/v2/_walkforward_ext2018/oos_grid.csv` 冠军臂 `pure_E_native,2,off`）。
 - 🔴 **V5 不得触碰** 2024-01-01 起的单盲段（`config_v2.TEST` 已消耗）⇒ 评价窗只用 2019-01-01~2023-12-31。
+
+### V6 登记（2026-12-09）
+
+| 版本 | 状态 | 代码位置 | 产物根 | 冻结判据 | 说明 |
+|:--|:--|:--|:--|:--|:--|
+| **V6** | **研究分支 · 5 折 OOS 已完成 ＋ 盲测 One-Shot 已跑**（2026-12-09；是否上线由用户拍板） | `manu/etf_rotation/v6/`（`config_v6.py` / `v6_similarity.py` / `v6_select.py` / `v6_walkforward.py` / `v6_unseal.py` / `probes/` / `tests/`） | `runs/etf_rotation_results/v6/`（`fold/` ＋ `blind/`） | ① `v6/probes/v6_frozen_md5.json`（**含 v5 全部 .py**，144 文件）② `v6/probes/probe_v6_isolation.py`（14 项全过）③ `v6/tests/test_v6_similarity_gate.py`（10 条，含变异反证） | **V5（online，零改动）＋ 持仓相似度闸门**：穿透成分重叠度 ＋ corr60 双腿；贪心**降序** ＋ refill；**只约束新买入**；**留存席冲突 ⇒ 卖出排名较低者**（刻意偏离 V2 的「不被动清仓」，因用户要求「不允许持仓相似度高于阈值」）；**不可核验 ⇒ fail-closed**。规范 `manu/docs/V6_DESIGN_SPEC.md` |
+
+- 🔴 **V5 现状订正（2026-12-09）**：V5 已于 2026-12-07 阶段 5 盲测验收通过并接管 2026-12-28 锚点日（V2 退役）⇒ 上表 V5 行的「阶段 2 未通过验收」是 2026-12-04 的旧状态，**以 `manu/memory/.slim_memory.md` 的 2026-12-07 / 12-08 条目为准**。
+- 🔴 **V6 不得写** `runs/etf_rotation_results/{v1,v2,v3,v4,v5}/**` 与 `<DATASET_ROOT>/{v2,v4,v5}/**`；只能落 `.../v6/**`（双根化铁律 §十六）。
+- 🔴 **V6 允许 import V5**（设计基座，**只读引用** `config_v5` / `arms.*` / `execution.*` / `features.*` 与 V5 的 `features_daily.csv`）；**禁止 import v1/v2/v3/v4 可执行模块**（隔离探针 B1/B2/B3）。
+- 🔴 **V6 阈值单一事实源** = `v6/config_v6.py`（overlap 0.20 / corr60 0.75 / window 60 / fail-closed / force_sell=True）；**开盲前**已落 `<RESULTS_ROOT>/v6/blind/_pre_unseal_frozen.json`（含源码与数据 md5）⇒ One-Shot，盲窗跑完不许回头改配置。
