@@ -7063,3 +7063,55 @@ ETF 轮动分析流水线（`manu/etf_rotation/daily/`）：**按需触发** →
      并**标注口径不可直接比大小的原因**（V2 连续权重+费率佣金、权重快照前视、净值链从 2020 连续非冷启动）。
    - ⇒ 配套：**「新版更稳健」不等于「新版收益更高」** —— 本轮 V5 盲窗年化 12.564% **低于** V2 的 16.832%，
      必须如实并列，不许只挑夏普/回撤说事。
+
+
+### §十四.195 **「V6 ＝ V5 ＋ 持仓相似度闸门」的六条纪律：V5/V2/V1 零改动（冻结清单必须含 v5）＋ 阈值单一事实源且开盲前落冻结证据 ＋ 闸门口径六件套（降序/refill/只约束新买入/正在卖出不拦路/留存冲突卖出低排名/不可核验 fail-closed）＋ 成分快照非 PIT 与「只用 corr 腿」必须披露 ＋ 闸门关必须与 V5 逐位一致且分散化诊断必须同口径给对照臂也算 ＋ 分散化收益与净值代价必须并排如实入档（未过红线不许上线）**（2026-12-09 续·第八十六轮）
+
+1. **V5 / V2 / V1 零改动**：V6 全部新代码落 manu/etf_rotation/v6/；v6/probes/v6_frozen_md5.json **必须把 v5 全部 .py 一起冻进去**（本次 144 文件）⇒ V5 改一个字节 ⇒ V6 隔离探针转红。V6 **允许** import V5（设计基座，只读引用），**禁止** import v1/v2/v3/v4 可执行模块（隔离探针 B1/B2/B3）。
+2. **阈值单一事实源 ＝ v6/config_v6.py**（overlap / corr 阈值、corr 窗口、fail-closed、force_sell）；报告 / 披露 / 测试一律从这里取；**开盲前**必须落 <RESULTS_ROOT>/v6/blind/_pre_unseal_frozen.json（含源码与数据 md5）⇒ **One-Shot**，盲窗跑完**不许回头改阈值重跑**（与 §十四.194 同源）。
+3. **闸门口径六件套**：① 贪心**必须降序**（升序 ⇒ 最低分先占席 ⇒ 变异反证必须转红）；② **refill**（被拦不空席）；③ **只约束新买入**；④ **正在卖出的持仓不拦路**；⑤ **留存席之间冲突 ⇒ 卖出排名较低者**（V6 刻意偏离 V2 的「持仓不被动清仓」——用户要求「不允许持仓相似度高于阈值」）；⑥ **不可核验 ⇒ fail-closed**（成分查不到 **且** corr 算不出 ⇒ 新开仓不放行）。闸门处置必须上交付面（不许恒定套话）。
+4. **口径披露两条**：① 成分表是**单日快照（非 PIT）** ⇒ 用于历史区间属成分静态近似；② 成分缺失的标的**只用 corr 腿**（口径不对称）⇒ 两者都必须在报告里显式列出缺失清单。
+5. **对照与诊断**：闸门关的对照臂必须与 V5 冻结件**逐位一致**（本次 1214 天 max|Δ| = 7e-12）；**分散化诊断必须用同一口径给对照臂也算**（否则「分散化收益」无据）——本次实测：5 折对照臂 60 次调仓里 **25 次**出现越线对（**36 对**，最大相关 0.9962 / 最大重叠 0.5294）；盲窗 35 次里 **15 次**（**19 对**，最大相关 0.9412 / 最大重叠 0.3898）⇒ V6(0.20/0.75) **全部 0 对**。
+6. **结论如实入档**：分散化**不是免费** ⇒ 报告必须并排给出「分散化收益 vs 净值代价」；**盲窗未过 V5 红线 ⇒ 不许上线**（本次：盲窗 MDD **-17.73%** < 硬红线 **-16%** ⇒ FAIL；夏普 0.5979 vs V5 0.9894；年化 7.27% vs 12.56%；2026 子区间年化 -12.48% vs -9.21%）⇒ V6 维持**研究分支**，是否上线由用户拍板。
+
+### §十四.196 **「默认只跑 V5」的三条纪律：现役版本单一默认 ＋ 其他版本不跑不修不审不重跑也不主动汇报 ＋ 例外只能由用户明确指定**（2026-12-10 续·第八十七轮）
+
+> 场景：用户 2026-12-10 原话「跑 v5 的昨天的 snapshot，生成执行卡。其他版本不要关心（除非我特别指定，现在只跑 v5，把这个写到 rule 里面）」——把「默认只跑 V5」从一次性口头偏好升格成铁律。
+
+1. **默认只跑 V5（现役版本单一默认）**：日常跑批 / 补跑快照 / 生成执行卡一律走 V5（现役版本 ＝ `manu/etf_rotation/v5/`，入口 `manu/etf_rotation/v5/run_v5_live_daily.sh`）；**跑哪个版本是用户决定，不是 Agent 决定**——不许因为「V6 有持仓相似度闸门」「某版还有别的改进」这类理由主动改跑别的版本。
+2. **其他版本（V1 / V2 / V3 / V4 / V6）默认不跑、不修、不审计、不重跑，也不主动汇报其状态**：包括不跑它们的探针 / 闸门 / 回测 / 盲测，不改它们的源码与冻结件，也不在汇报里展开「V6 的夏普是多少」这类与本轮任务无关的内容——**不关心 ＝ 不占用本轮的 CPU、磁盘与注意力**。
+3. **例外只能由用户明确指定**：用户点名要跑 / 修 / 审计某个版本时才做，范围以该次指令为准；**未经用户明确指定就擅自跑、改、审计其他版本 ＝ 违规**（历史事故：上一轮子代理在 `manu/docs/` 落无关文件、把范围外的版本也拖进来审计 ⇒ 返工）。汇报里「顺手提一句别的版本」同样算越界。
+
+## 【skill 位置与同步 · 2026-12-08 用户定规】
+
+- **工程专属 skill 源** = `<repo>/manu/skills/<name>/`；**跨项目通用 skill 源** = `workspace/skills/<name>/`（git 仓库，唯一真值）。
+- **Codex 只认这些根**（实测）：`~/.codex/skills`、`~/.agents/skills`、`<cwd>/.codex/skills`、`<cwd>/.agents/skills`、
+  `~/.codex/skills/.system`（只读）。`<repo>/manu/skills/` 本身**不生效**；cwd=workspace 时嵌套 repo 的 `.codex/skills` **也不生效**
+  ⇒ 工程专属 skill 必须**双部署**（`<repo>/.codex/skills` + `~/.codex/skills`）。
+- **改完必须同步 + md5 全绿**：通用 `bash workspace/skills/sync_to_codex.sh [--check]`；
+  工程专属 `bash <repo>/manu/skills/install_project_skills.sh [--check]`。
+- **禁止**直接编辑部署副本（`~/.codex/skills` / `~/.agents/skills`）；部署副本更新时先回灌源，不许反向覆盖。
+- **禁止**再跑 `ultralytics/manu/skills/install_to_runtime.sh`（会用工程内旧镜像覆盖真值）。
+- 工程内已迁出的镜像（清单见 `workspace/AGENTS.md`「有效 skill 位置与同步」）**禁止部署 / 编辑 / 执行**。
+- 完整地图 + 实测发现规则 + 验证命令：`workspace/AGENTS.md`「有效 skill 位置与同步（qlib / yolo / skills 工程）」。
+
+## 改全局 skill 必须自动同步（2026-12-08 用户定规）
+
+> 用户原话：「以后改全局 skill 都需要自动同步，把这个写到 qlib 和 yolo 的 rule 里面。」
+
+1. **强制自动同步**：任何对**全局（跨项目）skill** 的改动 —— 唯一编辑源 `workspace/skills/**`
+   （`SKILL.md` / `references/` / `scripts/` / `AGENTS.global.md` / `REGISTRY.md` / `README.md`）——
+   **必须自动同步到部署副本** `~/.codex/skills`、`~/.agents/skills`、`~/.codex/AGENTS.md`；
+   **不允许「只改源不部署」**。
+2. **自动机制（已落地）**：`workspace/skills` 仓库 `core.hooksPath = .githooks`，
+   `post-commit` 自动执行 `bash workspace/skills/sync_to_codex.sh`，`pre-push` 先跑 `--check` 验收；
+   md5 不一致 ⇒ 非零退出，并打印可复制修复命令 `bash workspace/skills/sync_to_codex.sh`。
+   hook 幂等、无副作用、失败不破坏工作区。
+3. **Agent 直接改文件（不 commit）时**：改完必须在**同一任务内**跑 `bash workspace/skills/sync_to_codex.sh`，
+   并在最终摘要报「源 md5 / 部署 md5 / 是否一致」；`bash workspace/skills/sync_to_codex.sh --check` 必须 **exit 0** 才算改完。
+4. **禁止**：直接编辑部署副本（`~/.codex/skills` / `~/.agents/skills` / `~/.codex/AGENTS.md`）；
+   部署 / 编辑 / 执行工程内已迁出的历史镜像；跑 `ultralytics/manu/skills/install_to_runtime.sh`。
+5. **工程专属 skill**（本工程）用白名单脚本 `bash qlib/manu/skills/install_project_skills.sh [--check]`，
+   同样要求「改完即部署 + `--check` exit 0」。
+6. **生效时机**：`AGENTS.md` / `SKILL.md` 只在**新会话启动**时载入；改完当前会话不会自动生效。
+7. 本节为**追加条款**：本工程原有铁律全部保留、不得删改。
