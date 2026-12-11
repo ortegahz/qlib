@@ -48,8 +48,8 @@ from ..config_v8 import (
     STAMP_DUTY_RATE,
     TOP_K,
     TRANSFER_FEE_RATE,
-    is_limit_down,
-    is_limit_up,
+    is_limit_down_ex,
+    is_limit_up_ex,
     round_down_lots,
 )
 from .portfolio import TargetPortfolio, build_target_weights, plan_target_shares
@@ -327,6 +327,17 @@ class BacktestEngine:
         return float(row["close"])
 
     @staticmethod
+    def _factor_of(row: pd.Series | None) -> float | None:
+        """取**当日**复权因子（用于把后复权价换算回未复权价 ⇒ 制度口径涨跌停价）。"""
+        if row is None or "factor" not in row.index:
+            return None
+        f = row["factor"]
+        if f is None or (isinstance(f, float) and not np.isfinite(f)) or pd.isna(f):
+            return None
+        f = float(f)
+        return f if f > 0 else None
+
+    @staticmethod
     def _is_tradable(row: pd.Series | None) -> bool:
         """可成交判定：行存在 且 open/close 均为有限正数（NaN-OHLC 行 = 停牌，不可成交）。"""
         if row is None:
@@ -422,7 +433,13 @@ class BacktestEngine:
         prev_close = self._prev_close(date, symbol)
         if not np.isfinite(prev_close):
             self._failures["limit_prev_close_missing"] += 1
-        elif is_limit_down(price, prev_close, symbol, is_st=self._is_st(date, symbol)):
+        elif is_limit_down_ex(
+            price,
+            prev_close,
+            symbol,
+            is_st=self._is_st(date, symbol),
+            factor=self._factor_of(row),
+        ):
             self._failures["limit_down_sell"] += 1
             return None
 
@@ -471,7 +488,13 @@ class BacktestEngine:
         prev_close = self._prev_close(date, symbol)
         if not np.isfinite(prev_close):
             self._failures["limit_prev_close_missing"] += 1
-        elif is_limit_up(price, prev_close, symbol, is_st=self._is_st(date, symbol)):
+        elif is_limit_up_ex(
+            price,
+            prev_close,
+            symbol,
+            is_st=self._is_st(date, symbol),
+            factor=self._factor_of(row),
+        ):
             self._failures["limit_up_buy"] += 1
             return None
 

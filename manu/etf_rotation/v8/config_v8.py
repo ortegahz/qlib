@@ -129,14 +129,108 @@ def round_down_lots(shares: float) -> int:
 
 
 def is_limit_up(open_price: float, prev_close: float, symbol: str, is_st: bool = False) -> bool:
-    """开盘一字涨停判定：open >= prev_close * (1 + limit) - 容差。
-
-    🔴 口径：prev_close 与 open 必须取**同一价格空间**（后复权序列即可，
-    后复权的前收天然等于除权参考价）。禁止用 `$change`（未复权涨跌幅）。
-    """
-    return float(open_price) >= float(prev_close) * (1.0 + limit_pct(symbol, is_st)) - LIMIT_TOLERANCE
+    """开盘一字涨停判定（**旧签名保留**，等价于 `mode="multiplier"`）。"""
+    return is_limit_up_ex(open_price, prev_close, symbol, is_st=is_st, factor=None, mode="multiplier")
 
 
 def is_limit_down(open_price: float, prev_close: float, symbol: str, is_st: bool = False) -> bool:
-    """开盘一字跌停判定：open <= prev_close * (1 - limit) + 容差。"""
-    return float(open_price) <= float(prev_close) * (1.0 - limit_pct(symbol, is_st)) + LIMIT_TOLERANCE
+    """开盘一字跌停判定（**旧签名保留**，等价于 `mode="multiplier"`）。"""
+    return is_limit_down_ex(open_price, prev_close, symbol, is_st=is_st, factor=None, mode="multiplier")
+
+
+# ---------------------------------------------------------------- 涨跌停价（制度口径）
+#: 🔴 2026-12-11 新增：需求书给的是**保守近似**（`open >= prev_close * 1.098` / 创业板科创板 `1.198`），
+#: 它能覆盖大多数「涨停价被 0.01 元取整后略低于 1.10」的情形，但**对低价股会漏判**
+#: （例：前收 1.03 → 涨停价 round(1.133, 2) = 1.13 ⇒ 比值 1.0971 < 1.098 ⇒ 需求书阈值判不出来）。
+#: 制度正确口径 = **未复权除权参考价 × (1 ± 幅度) 后四舍五入到 0.01 元**（交易所规则）。
+#: 本模块两种口径都提供，默认用制度口径（需要 `factor` 才能把后复权价换算回未复权价）。
+LIMIT_PRICE_TICK: float = 0.01
+LIMIT_CHECK_MODE: str = "exchange_rounded"  # "exchange_rounded"（默认，制度正确）| "spec_multiplier"（需求书字面）| "multiplier"（旧行为）
+
+SPEC_LIMIT_UP_MULTIPLIER: dict[str, float] = {"main": 1.098, "chinext": 1.198, "star": 1.198, "bse": 1.298}
+SPEC_LIMIT_DOWN_MULTIPLIER: dict[str, float] = {"main": 0.902, "chinext": 0.802, "star": 0.802, "bse": 0.702}
+SPEC_ST_LIMIT_UP_MULTIPLIER: float = 1.048
+SPEC_ST_LIMIT_DOWN_MULTIPLIER: float = 0.952
+
+
+def _round_to_tick(price: float, tick: float = LIMIT_PRICE_TICK) -> float:
+    """按交易所口径把价格**四舍五入**到 `tick`（A 股 0.01 元）。用 Decimal 避免二进制浮点误差。"""
+    from decimal import ROUND_HALF_UP, Decimal
+
+    q = Decimal(str(tick))
+    return float(Decimal(repr(float(price))).quantize(q, rounding=ROUND_HALF_UP))
+
+
+def reference_price(prev_close: float, factor: float | None = None) -> float:
+    """把**后复权**前收换算成交易所口径的「除权参考价」（未复权空间）。
+
+    `prev_close_adj / factor_today` ＝ 除权参考价（后复权序列里，前收天然等于除权参考价在**今日 factor 空间**的像）。
+    `factor` 缺省 / 非正 ⇒ 只能留在后复权空间比较 ⇒ 原样返回（调用方走 multiplier 口径）。
+    """
+    if factor is None:
+        return float(prev_close)
+    f = float(factor)
+    if not (f > 0):
+        return float(prev_close)
+    return float(prev_close) / f
+
+
+def limit_up_price(prev_close: float, symbol: str, is_st: bool = False, *, factor: float | None = None) -> float:
+    """涨停价（制度口径：未复权参考价 × (1+幅度) → 四舍五入到 0.01）。`factor` 缺省 ⇒ 不取整。"""
+    ref = reference_price(prev_close, factor)
+    px = ref * (1.0 + limit_pct(symbol, is_st))
+    return _round_to_tick(px) if (factor is not None and float(factor) > 0) else px
+
+
+def limit_down_price(prev_close: float, symbol: str, is_st: bool = False, *, factor: float | None = None) -> float:
+    """跌停价（制度口径：未复权参考价 × (1-幅度) → 四舍五入到 0.01）。`factor` 缺省 ⇒ 不取整。"""
+    ref = reference_price(prev_close, factor)
+    px = ref * (1.0 - limit_pct(symbol, is_st))
+    return _round_to_tick(px) if (factor is not None and float(factor) > 0) else px
+
+
+def is_limit_up_ex(
+    open_price: float,
+    prev_close: float,
+    symbol: str,
+    *,
+    is_st: bool = False,
+    factor: float | None = None,
+    mode: str | None = None,
+) -> bool:
+    """开盘一字涨停判定（三口径）。
+
+    * `exchange_rounded`（默认）：`open/factor >= round(ref × (1+幅度), 0.01) - 容差`；`factor` 缺省 ⇒ 退化为 multiplier。
+    * `spec_multiplier`：需求书字面常量（主板 1.098 / 创业板科创板 1.198 / 北交所 1.298 / ST 1.048）。
+    * `multiplier`：旧行为 `open >= prev_close × (1+幅度) - 容差`（**会漏掉取整后的真涨停**）。
+
+    🔴 口径：prev_close 与 open 必须取**同一价格空间**；禁止用 `$change`（未复权涨跌幅）。
+    """
+    m = mode or LIMIT_CHECK_MODE
+    op, pc = float(open_price), float(prev_close)
+    if m == "spec_multiplier":
+        k = SPEC_ST_LIMIT_UP_MULTIPLIER if is_st else SPEC_LIMIT_UP_MULTIPLIER[board_of(symbol)]
+        return op >= pc * k - LIMIT_TOLERANCE
+    if m == "exchange_rounded" and factor is not None and float(factor) > 0:
+        return op / float(factor) >= limit_up_price(pc, symbol, is_st=is_st, factor=factor) - LIMIT_TOLERANCE
+    return op >= pc * (1.0 + limit_pct(symbol, is_st)) - LIMIT_TOLERANCE
+
+
+def is_limit_down_ex(
+    open_price: float,
+    prev_close: float,
+    symbol: str,
+    *,
+    is_st: bool = False,
+    factor: float | None = None,
+    mode: str | None = None,
+) -> bool:
+    """开盘一字跌停判定（三口径，语义同 `is_limit_up_ex`）。"""
+    m = mode or LIMIT_CHECK_MODE
+    op, pc = float(open_price), float(prev_close)
+    if m == "spec_multiplier":
+        k = SPEC_ST_LIMIT_DOWN_MULTIPLIER if is_st else SPEC_LIMIT_DOWN_MULTIPLIER[board_of(symbol)]
+        return op <= pc * k + LIMIT_TOLERANCE
+    if m == "exchange_rounded" and factor is not None and float(factor) > 0:
+        return op / float(factor) <= limit_down_price(pc, symbol, is_st=is_st, factor=factor) + LIMIT_TOLERANCE
+    return op <= pc * (1.0 - limit_pct(symbol, is_st)) + LIMIT_TOLERANCE

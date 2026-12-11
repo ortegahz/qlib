@@ -36,6 +36,7 @@ from .label import build_labels
 __all__ = [
     "DEFAULT_BLOCK_DAYS",
     "DEFAULT_SYMBOL_CHUNK",
+    "DEFAULT_ROW_GROUP_SIZE",
     "LOOKBACK_MARGIN",
     "max_factor_window",
     "iter_blocks",
@@ -44,6 +45,7 @@ __all__ = [
     "build_labels_chunked",
     "write_features_chunked",
     "read_features",
+    "read_meta",
     "map_date_blocks",
 ]
 
@@ -51,6 +53,10 @@ __all__ = [
 DEFAULT_BLOCK_DAYS: int = 250
 #: 因子/标签的 symbol 分片大小（只数）
 DEFAULT_SYMBOL_CHUNK: int = 500
+#: 落 parquet 的 row group 大小（行）。数据按 `(date, symbol)` 升序 ⇒ **每个 row group 覆盖一段连续日期**，
+#: 窗口读时 pyarrow 能靠 row-group 统计量整组跳过 ⇒ 实测（`probes/bench_parquet_window.py`，326 万行 × 29 列，
+#: 574 日窗口）读盘 **11.7×** 加速（`row_group_size=100_000`）vs 默认 1,048,576 的 5.0×。
+DEFAULT_ROW_GROUP_SIZE: int = 100_000
 #: 仅用于文档/自检：最大滚动窗口（交易日）
 LOOKBACK_MARGIN: int = 5
 
@@ -189,12 +195,23 @@ def write_features_chunked(
     symbol_chunk: int = DEFAULT_SYMBOL_CHUNK,
     factors: Sequence[str] | None = None,
     market_ret: pd.Series | None = None,
+    meta: pd.DataFrame | None = None,
+    row_group_size: int = DEFAULT_ROW_GROUP_SIZE,
 ) -> dict:
     """逐片把 `(因子, 标签)` 落 parquet（每片一对文件）＋ `manifest.json`。
 
     🔴 用途：全市场跑的时候**不要**把 4,029 万 × 29 的矩阵整段装配在内存里（≈9.4 GB，
     再加 `concat` 临时量 ≈9.4 GB）。逐片落盘后，`read_features(start=..., end=...)` 只读训练窗 ⇒
     内存由**窗口**决定，而不是由**全历史**决定。
+
+    参数
+    ----
+    meta : 可选的**辅助列**（与 `panel` 同索引的 DataFrame，如 `close` / `factor` / `tradable`）
+        逐片落 `meta_{i:04d}.parquet`，供窗口化训练时**按需读盘**（例如算 PIT 市值要用
+        未复权价 ＝ `close / factor`；算训练掩码要用 `tradable`）⇒ 不必把整段面板留在内存里。
+    row_group_size : parquet row group 行数（<=0 ⇒ 用引擎默认）。
+        🔴 窗口读性能靠它：数据按 date 升序，row group 越小 ⇒ 谓词下推能跳过的组越多。
+        实测见 `probes/bench_parquet_window.py`（100k ⇒ 11.7×，默认 1M ⇒ 5.0×）。
     """
     import json
     from pathlib import Path
@@ -211,20 +228,26 @@ def write_features_chunked(
         y = build_labels(sub, h=h)
         f_path = out / f"factors_{i:04d}.parquet"
         y_path = out / f"labels_{i:04d}.parquet"
-        f.to_parquet(f_path)
-        y.to_frame("label").to_parquet(y_path)
-        files.append(
-            {
-                "chunk": i,
-                "n_symbols": len(chunk),
-                "rows": int(len(sub)),
-                "factors_file": f_path.name,
-                "labels_file": y_path.name,
-            }
-        )
+        rg = int(row_group_size) if int(row_group_size) > 0 else None
+        f.to_parquet(f_path, **({"row_group_size": rg} if rg else {}))
+        y.to_frame("label").to_parquet(y_path, **({"row_group_size": rg} if rg else {}))
+        rec = {
+            "chunk": i,
+            "n_symbols": len(chunk),
+            "rows": int(len(sub)),
+            "factors_file": f_path.name,
+            "labels_file": y_path.name,
+        }
+        if meta is not None:
+            m_path = out / f"meta_{i:04d}.parquet"
+            meta.reindex(f.index).to_parquet(m_path, **({"row_group_size": rg} if rg else {}))
+            rec["meta_file"] = m_path.name
+            rec["meta_columns"] = [str(c) for c in meta.columns]
+        files.append(rec)
     manifest = {
         "axis": "symbol",
         "symbol_chunk": int(symbol_chunk),
+        "row_group_size": int(row_group_size),
         "h": int(h),
         "n_chunks": len(files),
         "factor_names": list(factor_names()) if factors is None else [str(x) for x in factors],
@@ -234,8 +257,72 @@ def write_features_chunked(
     return manifest
 
 
-def read_features(out_dir, *, start=None, end=None) -> tuple[pd.DataFrame, pd.Series]:
-    """按 `manifest.json` 读回 `(因子, 标签)`；可按日期过滤（内存由窗口决定）。"""
+def _date_index_column(path) -> str | None:
+    """从 parquet 的 pandas metadata 里取 **date 索引层的物理列名**（取不到 ⇒ `None`）。
+
+    pandas 落 MultiIndex 时会把索引层写成普通列（本工程实测物理列名就是 `date` / `symbol`，
+    写在 schema 末尾），并把层顺序记在 metadata 的 `index_columns` 里。
+    """
+    import json
+
+    try:
+        import pyarrow.parquet as pq
+
+        pf = pq.ParquetFile(path)
+        meta = pf.schema_arrow.metadata or {}
+        if b"pandas" not in meta:
+            return None
+        pm = json.loads(meta[b"pandas"].decode("utf-8"))
+        cols: list[str] = []
+        for item in pm.get("index_columns", []):
+            if isinstance(item, dict):
+                cols.append(str(item.get("field_name") or item.get("name")))
+            else:
+                cols.append(str(item))
+        if not cols:
+            return None
+        cand = cols[0]
+        return cand if cand in set(pf.schema_arrow.names) else None
+    except Exception:  # noqa: BLE001 —— 任何异常都退回「整片读 + 内存过滤」
+        return None
+
+
+def _read_parquet_window(path, lo, hi, *, pushdown: bool = True) -> pd.DataFrame:
+    """按日期窗口读一个分片 parquet：**优先谓词下推**，失败则整片读 + 内存过滤。
+
+    🔴 两条路径**逐位一致**（实测 `probes/bench_parquet_window.py`：index / 数值 / NaN 掩码全等）。
+    下推命中 row-group 统计量时能整组跳过 ⇒ 窗口读只解码窗口覆盖的 row group。
+    """
+    if lo is None and hi is None:
+        return pd.read_parquet(path)
+    if pushdown:
+        date_col = _date_index_column(path)
+        if date_col is not None:
+            conds = []
+            if lo is not None:
+                conds.append((date_col, ">=", lo))
+            if hi is not None:
+                conds.append((date_col, "<=", hi))
+            try:
+                return pd.read_parquet(path, filters=conds)
+            except Exception:  # noqa: BLE001 —— 退回内存过滤（口径不变）
+                pass
+    df = pd.read_parquet(path)
+    d = df.index.get_level_values("date")
+    keep = np.ones(len(df), dtype=bool)
+    if lo is not None:
+        keep &= np.asarray(d >= lo, dtype=bool)
+    if hi is not None:
+        keep &= np.asarray(d <= hi, dtype=bool)
+    return df[keep]
+
+
+def read_features(out_dir, *, start=None, end=None, pushdown: bool = True) -> tuple[pd.DataFrame, pd.Series]:
+    """按 `manifest.json` 读回 `(因子, 标签)`；可按日期过滤（内存由窗口决定）。
+
+    `pushdown=True`（默认）⇒ 用 pyarrow 谓词下推只解码窗口覆盖的 row group；
+    `pushdown=False` ⇒ 旧行为（整片读 + 内存过滤），**结果逐位一致**，仅用于对照/排障。
+    """
     import json
     from pathlib import Path
 
@@ -246,23 +333,36 @@ def read_features(out_dir, *, start=None, end=None) -> tuple[pd.DataFrame, pd.Se
     f_parts: list[pd.DataFrame] = []
     y_parts: list[pd.Series] = []
     for item in manifest["files"]:
-        f = pd.read_parquet(out / item["factors_file"])
-        y = pd.read_parquet(out / item["labels_file"])["label"]
-        if lo is not None or hi is not None:
-            d = f.index.get_level_values("date")
-            keep = np.ones(len(f), dtype=bool)
-            if lo is not None:
-                keep &= np.asarray(d >= lo, dtype=bool)
-            if hi is not None:
-                keep &= np.asarray(d <= hi, dtype=bool)
-            f = f[keep]
-            y = y[keep]
+        f = _read_parquet_window(out / item["factors_file"], lo, hi, pushdown=pushdown)
+        y = _read_parquet_window(out / item["labels_file"], lo, hi, pushdown=pushdown)["label"]
         f_parts.append(f)
         y_parts.append(y)
     factors = pd.concat(f_parts).sort_index() if f_parts else pd.DataFrame()
     labels = pd.concat(y_parts).sort_index() if y_parts else pd.Series(dtype=float)
     labels.name = "label"
     return factors, labels
+
+
+def read_meta(out_dir, *, start=None, end=None, pushdown: bool = True) -> pd.DataFrame:
+    """按 `manifest.json` 读回 `write_features_chunked(..., meta=...)` 落盘的辅助列；可按日期过滤。
+
+    🔴 与 `read_features` 同口径（只读窗口）⇒ 窗口化训练时**不**需要把整段面板留在内存里。
+    没有 meta 的旧目录 ⇒ 返回空 DataFrame（调用方自行判断）。
+    """
+    import json
+    from pathlib import Path
+
+    out = Path(out_dir)
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    lo = pd.Timestamp(start) if start is not None else None
+    hi = pd.Timestamp(end) if end is not None else None
+    parts: list[pd.DataFrame] = []
+    for item in manifest["files"]:
+        name = item.get("meta_file")
+        if not name:
+            continue
+        parts.append(_read_parquet_window(out / name, lo, hi, pushdown=pushdown))
+    return pd.concat(parts).sort_index() if parts else pd.DataFrame()
 
 
 def map_date_blocks(
