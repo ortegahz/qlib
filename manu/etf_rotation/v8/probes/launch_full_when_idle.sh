@@ -12,6 +12,13 @@
 #     > /mnt/data/siping/runs/etf_rotation_results/v8/launch_full.out 2>&1 < /dev/null &
 #
 # 环境变量可覆盖：THREADS=4 LOAD_MAX=20 MEM_MIN_PCT=30 NEED=3 INTERVAL=60
+# 环境变量可覆盖（2026-12-11 Milestone 0 新增）：
+#   START / END         跑批区间（缺省 = 探针自己的默认值，不传）
+#   WARMUP_DAYS         面板从 START 之前 N 个交易日起拉（折日历仍从 START 起）；缺省 0 = 现有行为
+#   FEAT_DIR            因子/标签分片目录（缺省 $DS/v8/features_full）
+#   EXTRA_ARGS          追加到探针命令行的额外参数（按空格分词，追加在最后）
+#   🔴 北交所剔除是探针**默认开**的（`--exclude-bse`）；本启动器**不**显式传该开关，
+#     这样 `EXTRA_ARGS="--include-bse"` 仍可覆盖（两个开关互斥，同时传会报错）。
 set -uo pipefail
 
 PROJ=${PROJ:-/tmp/pycharm_project_3b68a403}
@@ -29,6 +36,11 @@ MEM_KILL_PCT=${MEM_KILL_PCT:-20}
 MEM_STOP_PCT=${MEM_STOP_PCT:-10}
 NEED=${NEED:-3}
 INTERVAL=${INTERVAL:-60}
+START=${START:-}
+END=${END:-}
+WARMUP_DAYS=${WARMUP_DAYS:-0}
+FEAT_DIR=${FEAT_DIR:-$DS/v8/features_full}
+EXTRA_ARGS=${EXTRA_ARGS:-}
 
 mkdir -p "$RES"
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" | tee -a "$GATE_LOG"; }
@@ -61,11 +73,18 @@ done
 
 log "闸门放行 ⇒ 起活 out=$OUT log=$LOG"
 cd "$PROJ" || { log "❌ cd $PROJ 失败"; exit 2; }
+ARGS=(--out "$OUT" --feat-dir "$FEAT_DIR" --num-threads "$THREADS" --warmup-days "$WARMUP_DAYS")
+[ -n "$START" ] && ARGS+=(--start "$START")
+[ -n "$END" ] && ARGS+=(--end "$END")
+if [ -n "$EXTRA_ARGS" ]; then
+  # shellcheck disable=SC2206 —— 有意按空格分词（EXTRA_ARGS 是给探针的追加参数串）
+  EXTRA_ARR=($EXTRA_ARGS)
+  ARGS+=("${EXTRA_ARR[@]}")
+fi
+log "命令行：$PY -u $PROBE ${ARGS[*]}"
 OMP_NUM_THREADS=$THREADS MKL_NUM_THREADS=$THREADS OPENBLAS_NUM_THREADS=$THREADS \
   setsid nohup "$PY" -u "$PROBE" \
-    --out "$OUT" \
-    --feat-dir "$DS/v8/features_full" \
-    --num-threads "$THREADS" \
+    "${ARGS[@]}" \
     > "$LOG" 2>&1 < /dev/null &
 sleep 5
 # 🔴 不能只信 `$!`：`setsid` 在「后台作业自成进程组」时会 fork，父进程立刻退出 ⇒ `$!` 失效。
