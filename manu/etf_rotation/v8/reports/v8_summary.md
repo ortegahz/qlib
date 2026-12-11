@@ -3,7 +3,7 @@
 > 日期：2026-12-10 ｜ 执行机：**服务器** `192.168.99.40:32222`（`/tmp/pycharm_project_3b68a403`，env `ql`，Py3.12.16 / qlib 0.9.8）
 > 代码根：`manu/etf_rotation/v8/`（**与 `v5/` `v6/` 平级、零 import / 零读 / 零写**）
 > 产物根：`<RESULTS_ROOT>/v8/`（`/mnt/data/siping/runs/etf_rotation_results/v8/`）——**仓库内零数据件**
-> 🔴 **全量 universe 未跑、未授权**（`full_run=false` / `full_run_authorized=false` 已写进每个产物 JSON）。
+> 🔴 **全量 universe（6,172 只 × 6,521 日 / 95 折）已于 2026-12-11 授权起跑，但未完成**：第 9 折（`fold 008`）strict 中性化 fail-closed 异常退出，**无任何全量绩效数字**（详见 **§9**）。本文件其余章节里的 `full_run=false` / `full_run_authorized=false` 均为**起跑前**口径。
 
 ---
 
@@ -141,7 +141,7 @@ $ python -m pytest manu/etf_rotation/v8/tests -q
 ## 6. 全部口径警示（读结论前必须看）
 
 1. **子集 ≠ 全市场**：800 只分层抽样（`seed=20261210`；main 320 / 创业板 120 / 科创板 120 / **北交所 240**）——
-   北交所配额 30% 远高于其全市场占比 ⇒ **覆盖率与收益绝对值不可外推**到 6,178 只全市场。**全量未跑、未授权。**
+   北交所配额 30% 远高于其全市场占比 ⇒ **覆盖率与收益绝对值不可外推**到 6,178 只全市场。**全量已于 2026-12-11 授权起跑，但未完成（见 §9）。**
 2. **中性化是 degraded**：无「个股→行业」映射、无股本 ⇒ **未做行业与对数市值中性化**（只做截面去均值 + 排序标准化）。
 3. **ST 未过滤（本轮数据缺口，但代码路径已就绪）**：无 ST / *ST / 退市整理期状态源 ⇒ 本轮可交易池可能含 ST 股、
    **ST 5% 涨跌停未施加**。🔴 代码侧已实现并单测（`tests/test_st_filter.py` 8 条）：
@@ -181,6 +181,8 @@ Exp-3 行业上限能否真施加（`build_target_weights(industry_map=...)` **�
 | 6 | 特征标准化「训练窗冻结参数」vs「每日截面各自标准化」（现取前者） | 口径拍板 |
 | 7 | v8 是否 `commit` / `push`（当前**全未提交**）；是否把「v8 为用户指定例外」写进 `rules.md`（§十四.196 默认只跑 V5） | 拍板 |
 
+> 🔴 **2026-12-11 更新**：第 1 项（全量 universe）**已授权并起跑**（闸门启动器 3/3 放行；训练侧「按窗口读盘」＋闸门启动器已在 `f0b76adb` 落地），但**未完成**——第 9 折异常退出，**无全量数字**，详见 **§9**；第 7 项已办结（v8 已 commit + push；`rules.md §十四.196` 第 4 条已登记例外）。**其余待拍板项不变。**
+
 ## 8. 复现命令（服务器 `ql` env）
 
 ```bash
@@ -212,3 +214,77 @@ $P -m pytest manu/etf_rotation/v8/tests -q
 # 本地 → 服务器同步（md5 双侧比对）
 bash manu/tools/sync_to_server.sh manu/etf_rotation/v8
 ```
+
+---
+
+## 9. Phase 4（全量严格口径跑批）—— 🔴 **未完成**（第 9 折异常退出，**无任何全量数字**）
+
+> 本节只写**实测事实**（跑批日志 / 产物 JSON / 诊断脚本输出）。全量绩效数字**一个都没有**，故 Phase 4 交付件**全部记为缺失**。
+
+### 9.1 起跑（闸门启动器 3/3 放行）
+
+| 项 | 实测值（来源） |
+|:--|:--|
+| 启动器 | `v8/probes/launch_full_when_idle.sh`（`threads=4` / `load<20` / `MemAvailable>=30%`，连续 3 次、间隔 60 s） |
+| 闸门 | `09:37:07 #1/3`（load1=7.15 / MemAvailable=73%）→ `09:38:07 #2/3`（5.49 / 73%）→ `09:39:07 #3/3`（6.22 / 73%）⇒ **09:39:07 放行**、`09:39:12 已起活 pid=1941683` |
+| 命令 | `run_phase3_strict_windowed.py --out <RESULTS_ROOT>/v8/phase3_strict_full.json --feat-dir <DATASET_ROOT>/v8/features_full --num-threads 4` |
+| 口径 | `2000-01-04~2026-12-01`；标的 **6,172 只**（main 3496 / chinext 1453 / star 622 / bse 607）；面板 **40,247,612 行 × 8 列**；**95 折**（train=504 / embargo=7 / predict=63）；可交易率 **0.4193**；市场收益 6,521 日 |
+| 阶段 | `[stage1]` 取数 16.8 s（universe 阶段共 **204.2 s**）→ `[stage3]` 分片落盘 **13 片 / 466.4 s**（`<DATASET_ROOT>/v8/features_full`，3.3 GB） |
+| 折速 | `fold 000~007` = **200.3 / 209.8 / 211.0 / 212.2 / 215.4 / 217.7 / 207.6 / 207.3 s**（均值 **210.2 s**，每折窗口 3,536,556 行） |
+
+> 🔴 **口径披露（未修）**：日志与产物 `meta` 写 `n_symbols=6172`，而 `board_counts` 四项之和 = **6,178**（差 6 只）⇒ 板块计数与标的总数**不自洽**；本轮**只登记、不改口径**。
+
+### 9.2 结局：第 9 折（`fold 008`）fail-closed 异常退出 —— **非 OOM、非看门狗 kill**
+
+```
+[fold 007] win 2001-11-08~2004-04-01 | 窗口 3536556 行 → 训练 411461 / 测试 61910 | 207.3s
+[1941683:MainThread](2026-12-11 10:21:44,598) ERROR - qlib.workflow - An exception has been raised
+  [ValueError: strict 中性化在 2004-06-30 观测数 3 <= 参数数 4（截面太薄，无法回归）⇒ fail-closed。]
+  File ".../v8/probes/run_phase3_strict_windowed.py", line 167, in _folds_windowed
+    neut = neutralize(frame, industry_map=ind_w[has_ext], log_mktcap=mc_w[has_ext], mode="strict")
+  File ".../v8/features/neutralize.py", line 330, in neutralize
+```
+
+- **看门狗只记录、未 kill**：闸门日志共 50 行，其中 **43 条** 60 s 采样全部 `pid=1941683 存活`（load1 **2.35~11.21**、MemAvailable **63%~80%**），最后一行 `10:22:13 作业已退出（pid=1941683）⇒ 看门狗收工`。
+- **不是 OOM**：`dmesg` 无 OOM 记录；退出前最后一次采样 MemAvailable **80%**。
+- **产物停在半路**：`phase3_strict_full.json`（2,795 B，10:18 写入）= `stages.walk_forward {n_folds: 95, folds_done: 8}`、`timing.elapsed_sec = 2369.812`、`ablation = {}`；**无 `signal` 键、无 `validation` 键**。
+
+### 9.3 Phase 4 交付件核对（**全部缺失**）
+
+| 交付件 | 状态 | 依据 |
+|:--|:--|:--|
+| `signal.ic_statistics`（IC / std / ICIR / 胜率） | 🔴 **缺失** | 产物 JSON **无 `signal` 键** |
+| `ablation.Exp-1_topk` / `Exp-2_hold_buffer` / `Exp-3_optimized_strict` 的 `performance`（费前 / 费后：total_return / annual_return / volatility / sharpe / max_drawdown / calmar / final_nav） | 🔴 **缺失** | `ablation = {}` |
+| 同上的 `turnover.annualized_two_sided` / `fees` / `fee_drag` / `failures` / `summary` / `yearly` | 🔴 **缺失** | 同上 |
+| 成交失败统计 ＋ 资金闲置率 | 🔴 **缺失** | 同上 |
+| LEAK = 0 日志 | 🟡 **沿用 §2**（`test_leakage.py` 9 条；**本轮无新的全量 LEAK 日志**） | §2 的 `184 passed` 是 2026-12-10 当时口径；`f0b76adb` 之后 v8 全量单测 **214 passed**（服务器 `ql` env） |
+| 全量 vs 800 只样本对照 | 🔴 **无法生成** | 全量无数字 |
+
+### 9.4 根因（实测，非推测）
+
+strict 中性化对**每一列因子**逐日做截面回归 `factor ~ 1 + 行业哑变量 + ln(市值)`，**观测数 ≤ 参数数即 fail-closed**（`features/neutralize.py:330`）。
+单日切片实测（`read_features/read_meta(start=end=D)` ＋ 同一套 `build_industry_series` / `build_log_mktcap_series`）：
+
+| 项 | 2004-06-30 | 2010-06-30 | 2016-06-30 | 2021-02-04 | 2026-11-02 |
+|:--|--:|--:|--:|--:|--:|
+| 61 日窗口内有过 close 的标的 | 1,316 | 1,839 | 2,773 | 4,165 | 5,581 |
+| **61 个交易日 close 全齐** | **100（7.6%）** | **107（5.8%）** | 2,033（73.3%） | 3,975（95.4%） | 5,455（97.7%） |
+| 当日 `vol_60` 非 NaN | 100 | 107 | 2,033 | 3,975 | 5,455 |
+| 当日 `ivol_60` 非 NaN | **4** | **2** | 1,704 | 3,717 | 5,310 |
+
+- 60 日窗口因子用 `min_periods=60`（`features/factors.py`：**窗口内任一观测缺失即 NaN，不做部分窗口外推**）⇒ 早期年份的**零星单日缺口**把绝大多数标的打成 NaN：2004-06-30 有 **946 只**标的在 61 日窗口里**恰好缺 1 天**（缺失日分散在窗口内，单日 5~47 只 ⇒ **不是单日空洞**；当日 `close` 非 NaN 的标的仍有 **1,256 只**）。
+- 于是 2004-06-30 的 strict 截面（`has_ext` 后 1,071 行）里 `ivol_60` 只剩 **3 个观测 / 3 个行业 ⇒ 4 个参数** ⇒ `3 ≤ 4` ⇒ **fail-closed 抛错**；同列在 2002-06-28 还有 22 观测 / 8 行业（9 参数）能过 ⇒ **前 8 折只是「刚好没踩线」**，不代表早期年份安全。
+- 🔴 **800 只严格口径的 OOS 从 2021-02-04 起**（61 日完整率 **95.4%**），200 只小样本校验同样只覆盖 2021+ 段 ⇒ **从来没碰到这种薄截面**。
+
+### 9.5 未决（**等用户拍板，本轮不动**）
+
+1. **早期薄截面怎么处理（四选一，属口径级决定）**：① 全量起点后移（如 2016+，完整率 ≥73%）；② 放宽 60 日因子 `min_periods`；③ strict 中性化对「观测数 ≤ 参数数」的**列 / 日**改为跳过并披露（**＝改 fail-closed 闸门**）；④ 补早期数据缺口。**本轮未选、未改、未重跑。**
+2. 北交所 / 退市股的 PIT 行业与股本缺口（巨潮 `total=0`）—— **仍未决**。
+3. 沪 / 北历史 ST 缺口 —— **仍未决**。
+4. 服务器残留 `/tmp/_find_freeze_server.txt` 是否删除 —— **仍未决**。
+5. V5 live 卡是否补 `records/execution_card_*.json` 载体 —— **仍未决**。
+
+### 9.6 若重跑的前置（**建议，未执行**）
+
+- 先做「**逐日截面厚度体检**」：按日统计每个因子列的 `非 NaN 观测数 − 回归参数数`，把**余量 ≤ 0 的日期 / 列**列成清单，再决定口径（避免第 N 折才 fail-closed）。
+- 重跑仍用 `launch_full_when_idle.sh`（闸门 3/3 ＋ 60 s 看门狗）。按前 8 折实测 **210.2 s/折**估算，95 折 ≈ **19,969 s ≈ 5.55 h**（**估算值**，不含 stage1 204.2 s / stage3 466.4 s 与 stage5/6 回测）。
