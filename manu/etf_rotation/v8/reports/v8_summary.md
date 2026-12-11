@@ -305,3 +305,51 @@ strict 中性化对**每一列因子**逐日做截面回归 `factor ~ 1 + 行业
 - **起点后移是 crash-safe 的（推导）**：面板从 `D0` 截断后 `D0…D0+58` 的 60 日列 `n_obs=0` ⇒ `continue` **不崩**；`D ≥ D0+59` 窗口完全落在面板内 ⇒ 逐日计数与全历史**完全相同**；而 `failclosed_dates_code` 止于 **2011-08-23** ⇒ `S=2012-09-06` 之后**无任何会崩日期**。
 - 🔴 **新发现的既有缺陷（此前未披露，本轮只披露、未修）：warmup 行会进首折训练**（逐行复核 `features/neutralize.py:286-345`）—— `n_obs == 0` ⇒ `continue`（不抛错），但 `out = pd.DataFrame(out_arr, index=frame.index, …)` **保留全部行**（被跳过日期该列**整列 NaN**）；而探针入选判据 `ok = tradable & y_raw.notna()` **不看特征 NaN** ⇒ 面板前 **59 天**（60 日窗口落在面板外）的行会带着 `vol_60` / `ivol_60` 两列**全 NaN** 进首折训练集（占首折训练窗 **59/504 ≈ 11.7%**）。LightGBM 原生吃 NaN **不会崩**，但这些行实质是 **warmup 垃圾**。🔴 **该缺陷同样存在于已报告的 800 只严格口径结果与 200 只校验的第 0 折**（各 22 折中的 1 折、只污染 2/29 列）⇒ 已发布数字不变，但第 0 折结论须按此打折。
 - 🔴 **未决（等用户拍板，本轮不动）**：① 早期薄截面四选一（**建议 A：起点后移 S=2012-09-06 ⇒ 46 折 / OOS 2014-10-22~2026-09-17**）；② warmup 污染修法（加 `--warmup-days 60` 面板从 start−60 拉、折日历仍从 start 起；**或**显式剔除「任一 60 日列全 NaN」的行并披露）；③ `params` 口径（代码含截距 K+1 vs 需求书无截距 K）；④ 北交所·退市股 PIT 缺口；⑤ 沪/北历史 ST 缺口；⑥ `/tmp/_find_freeze_server.txt`；⑦ V5 live 卡 `records/` 载体；⑧ `n_symbols=6172` 与板块计数和 6,178 差 6 只。**本轮未选、未改、未重跑。**
+
+---
+
+## 10. Milestone 0 进展（800 只对照 ＋ 全量已起活）
+
+> **本节只新增披露**：§1~§9 既有已发布数字**一字未改**；**未改** `neutralize.py` / `min_periods` / fail-closed；**未重跑**任何跑批或校验；`v5` / `v6` 零改动；**未 commit / 未 push**。数字**全部取自服务器产物 JSON**（未口算、未改写）。完整表格与差异说明见 **`phase3_strict.md §9`**。
+> ✅ **复核**：本节全部数字已与产物 JSON（`phase3_strict_800_2012.json` / `phase3_windowed_validation_2012.json`）**逐字段只读复核一致**（未改产物、未重跑）。
+
+### 10.1 解封能力（Milestone 0 · 已 commit `c41a3725`）
+
+- `--warmup-days N`（**默认 0**；面板从 `start − N` 交易日拉、折日历仍从 `start` 起，`meta` 固化 `fetch_start`）；
+- `--exclude-bse`（**默认开**；universe 层置北交所不可交易 ＋ 原因码 `bse_excluded` ＋ 披露计数；🔴 **市场收益代理口径不变**）；
+- 产物新增披露段 `payload.pit_coverage` / `payload.stress` / `payload.deliverables` / `meta.params_convention`（**含截距 K+1**）；
+- 启动器 `START / END / WARMUP_DAYS / FEAT_DIR / EXTRA_ARGS` 可覆盖（**闸门与 60 s「只记录不 kill」看门狗逻辑未动**）；**未改** `neutralize.py` / `min_periods` / fail-closed。
+
+### 10.2 单测 ＋ 小样本校验（val200）
+
+- 服务器 `ql` env `pytest manu/etf_rotation/v8/tests -q` ⇒ **222 passed**（基线 214 ＋ 新增 8 条 `test_warmup_bse_stress.py`）。
+- val200（新跨度 ＋ `warmup 60` ＋ 剔除北交所，**937.99 s**）：`validation.bitwise_identical=true`、`in_memory_rows = windowed_rows = 445,696`、`max_abs_diff=0.0`、`index_identical=true`、`nan_mask_identical=true`；IC **0.0834** / ICIR **0.7017** / 胜率 **75.09%** / n_days **2,898**；**46 折**、OOS **2014-10-22~2026-09-17**；`warmup_days=60`、`fetch_start=2012-06-13`、`bse_excluded=0`（val200 无北交所）。
+
+### 10.3 800 只对照（实跑 **799 只**，**1703.99 s**）
+
+`deliverables.complete=true` / `missing=[]`；`bse_excluded` **90,860 行**；信号 **IC 0.0870 / ICIR 0.7653 / 胜率 77.26% / n_days 2,898**。
+
+| Exp | 费后年化（费前） | 夏普 | MDD | 卡玛 | 期末 NAV | `annualized_two_sided_avg_nav` | `annualized_two_sided`（初始资金分母） | `fee_drag_ratio` | `fees_total` | `gross_profit` | `net_profit` |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Exp-1_topk | **20.11%**（23.13%） | **0.769** | **−52.34%** | **0.384** | **8.23M** | **61.73** | 232.37 | **27.34%** | 2.72M | 9.95M | 7.23M |
+| Exp-2_hold_buffer | **20.78%**（23.11%） | **0.791** | **−51.07%** | **0.407** | **8.77M** | **46.52** | 182.80 | **21.69%** | 2.15M | 9.92M | 7.77M |
+| Exp-3_optimized_strict | **20.07%**（23.11%） | **0.767** | **−53.08%** | **0.378** | **8.19M** | **61.53** | 233.10 | **27.49%** | 2.73M | 9.92M | 7.19M |
+
+🔴 **换手分母披露（`performance.turnover.turnover_denominator_disclosure`，逐字引用）**：「two_sided_ratio / annualized_two_sided / one_way_annualized 以**初始资金**为分母；*_avg_nav 三个键以**区间平均净值**为分母（净值增长时更贴近真实换手率，报告以 *_avg_nav 为准）」⇒ **报告一律以 `*_avg_nav` 为准**；两套分母**不可混用、不可互相顶替**。
+
+### 10.4 尾部惩罚压力测试（Exp-1）＋ PIT 缺口
+
+- **压力测试**：逐日 `w_unk_t = Σ「ST 状态未知（无 PIT ST 覆盖）」持仓市值 / NAV_t`，日频惩罚 `= w_unk_t × p × L / H`，`压力 NAV = 基准费后 NAV × Π(1 − 惩罚)`；参数 `p=0.05, L=0.40, H=5`，敏感性 `p_grid=[0.02, 0.05, 0.10]`。`w_unk` 均值 **0.4907** / 最大 **0.8423** / **2,897/2,898 日为正**；Exp-1 费后年化：基准 **20.11%** → `p=0.02` **−1.46%** / `p=0.05` **−26.79%** / `p=0.10` **−55.43%**（🔴 **基准 NAV / 指标未改**）。ST 未知标的 **537 只**（未出现在 `st_status_pit.csv`，沪市 / 北交所为主）。
+- **PIT 缺口（800 只样本口径）**：退市股 **115 只（14.4%，行业 / 股本 PIT 覆盖率 0%）**；沪市历史 ST 缺口 **296 只（37.0%）**；北交所 **240 只（30.0%）**；ST 状态未知合计 **537 只（67.2%）**；覆盖率 2012 → 2026：行业 **25.1% → 83.3%**、股本 **25.1% → 85.2%**、ST **32.8% → 32.8%**（🔴 **ST 覆盖率十年不变**）。
+- **与既有 2021+ 口径的差异**：IC **0.0909 → 0.0870**、Exp-2 费后 **18.81% → 20.78%**、Exp-2 MDD **−30.27% → −51.07%**；差异来源＝**新跨度含 2015 / 2018 熊市（MDD 显著更深）＋ warmup 修正 ＋ 剔除北交所 ＋ ST 未知暴露**（口径级差异，**不是同源 A/B**）。详见 `phase3_strict.md §9.6`。
+
+### 10.5 全量跑批已起活（**本轮未等结果**）
+
+- 闸门 **15:02:06 / 15:03:06 / 15:04:06 三连过**（load **2.39 / 2.47 / 3.45**，MemAvailable **84%**）⇒ **15:04:06 放行**，**pid=2014598**；
+- 面板 **21,694,580 行** / **6,172 只** / `warmup_days=60`（`fetch_start=2012-06-13`）/ **北交所剔除 235,595 行**；预期 **46 折、OOS 2014-10-22~2026-09-17**；
+- 日志 `phase3_strict_full_2012.log`、闸门 `phase3_strict_full_2012_gate.log`、产物 `phase3_strict_full_2012.json`、特征 `…/datasets/v8/features_full_2012`；**60 s 看门狗持续报存活**（只记录不 kill）。
+
+### 10.6 未决（等用户拍板，本轮不动）
+
+- 🔴 **`/tmp` 清理未决**：服务器侧 `/tmp/_find_freeze_server.txt` **已不存在**（无需删）；但服务器侧 `python3 manu/tools/sync_slim_memory.py --check` **exit 1**，原因是 `/tmp` 顶层另有 **16 个本项目件**（`dbg2.py, dbg_numpy.py, diag2.err, diag_v8_probe.err, diag_v8_probe.py, diag_v8_probe2.py, eq_check.py, gen_golden.py, neutralize_golden.json, probe_err.txt, probe_out.json, proto_numpy.log, proto_numpy.py, smoke_after.log, smoke_after2.log, smoke_before.log`）⇒ **未擅自删**（超出授权范围），等用户拍板。
+- ST 未知暴露（**537 只 / 67.2%**）的处置口径仍未决。
