@@ -65,11 +65,26 @@ def test_current_industry_snapshot_is_opt_in_only():
     assert '"--allow-current-industry-snapshot"' in src
 
 
-def test_split_and_nan_gate_remain_pending_defaults():
-    """用户尚未拍板几何 / 门禁范围：能力已实现，但默认不得替用户选。"""
+def test_split_and_nan_gate_defaults_locked_by_user_20261214():
+    """🔴 2026-12-14 用户拍板：折几何 = drop_previous_test（训练窗不许含上一折测试期）、
+    特征 NaN 门禁 = all_60d；`assert_only` 实测 fail-closed ⇒ 不得作默认。"""
     src = Path(probe.__file__).read_text(encoding="utf-8")
-    assert re.search(r'"--split-mode"[\s\S]{0,240}?default="walk_forward"', src)
-    assert re.search(r'"--feature-nan-gate"[\s\S]{0,320}?default="none"', src)
+    assert re.search(r'"--split-mode"[\s\S]{0,240}?default="drop_previous_test"', src)
+    assert re.search(r'"--feature-nan-gate"[\s\S]{0,320}?default="all_60d"', src)
+    assert not re.search(r'"--feature-nan-gate"[\s\S]{0,320}?default="assert_only"', src)
+
+
+def test_drop_previous_test_never_trains_on_previous_test_window():
+    """拍板口径的硬断言：第 k 折训练窗**不含**第 k-1 折测试窗的任何一天。"""
+    from v8.features.split import make_splits
+
+    dates = pd.DatetimeIndex(pd.bdate_range("2012-01-02", "2026-12-01"))
+    splits = make_splits(dates, "drop_previous_test", TRAIN_DAYS, PREDICT_DAYS, EMBARGO_DAYS)
+    assert len(splits) > 1
+    for k in range(1, len(splits)):
+        tr_prev, te_prev = splits[k - 1]
+        tr_cur, _te_cur = splits[k]
+        assert not set(te_prev).intersection(set(tr_cur)), f"第 {k} 折训练窗含上一折测试日"
 
 
 def test_same_source_sample_excludes_bse_and_indices():

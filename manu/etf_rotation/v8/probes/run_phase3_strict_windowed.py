@@ -643,14 +643,15 @@ def main() -> int:
     ap.add_argument(
         "--split-mode",
         choices=["walk_forward", "fixed_blocks", "drop_previous_test"],
-        default="walk_forward",
-        help="折几何；用户拍板前保持现行 walk_forward，不替用户决定",
+        default="drop_previous_test",
+        help="折几何；🔴 2026-12-14 用户拍板 = drop_previous_test（训练窗不许含上一折测试期，rules.md §十四.199 第 2 条 ③）",
     )
     ap.add_argument(
         "--feature-nan-gate",
         choices=["none", "all_60d", "any", "assert_only"],
-        default="none",
-        help="特征 NaN 门禁；用户拍板范围前保持现行 none",
+        default="all_60d",
+        help="特征 NaN 门禁；🔴 2026-12-14 用户拍板 = all_60d（60 日因子全 NaN 的行剔除，§十四.199 第 2 条 ⑤）；"
+        "assert_only 实测在真实面板上 fail-closed 抛错（第 0 折 534 行）⇒ 不可作默认",
     )
     ap.add_argument(
         "--same-source-sample",
