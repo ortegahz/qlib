@@ -54,3 +54,13 @@
 - 🔴 **V6 不得写** `runs/etf_rotation_results/{v1,v2,v3,v4,v5}/**` 与 `<DATASET_ROOT>/{v2,v4,v5}/**`；只能落 `.../v6/**`（双根化铁律 §十六）。
 - 🔴 **V6 允许 import V5**（设计基座，**只读引用** `config_v5` / `arms.*` / `execution.*` / `features.*` 与 V5 的 `features_daily.csv`）；**禁止 import v1/v2/v3/v4 可执行模块**（隔离探针 B1/B2/B3）。
 - 🔴 **V6 阈值单一事实源** = `v6/config_v6.py`（overlap 0.20 / corr60 0.75 / window 60 / fail-closed / force_sell=True）；**开盲前**已落 `<RESULTS_ROOT>/v6/blind/_pre_unseal_frozen.json`（含源码与数据 md5）⇒ One-Shot，盲窗跑完不许回头改配置。
+
+### v8 登记（2026-12-14 · **补登记**：v8 于 2026-12-10 开工时未登记本表，本轮补上）
+
+| 版本 | 状态 | 代码位置 | 产物根 | 冻结判据 | 说明 |
+|:--|:--|:--|:--|:--|:--|
+| **v8** | **研究分支 · 部分完成**（Phase 1~3 ＋ Milestone 0 完成；Phase 4 全量跑批已跑完但**属无 PIT 退市·ST 的基线口径** ⇒ **未开发完成、不进实盘**） | `manu/etf_rotation/v8/`（`data/ features/ models/ backtest/ evaluation/ probes/ reports/ tests/`） | 结果根 `<RESULTS_ROOT>/v8/`；数据根 `<DATASET_ROOT>/v8/`（外部数据 `<DATASET_ROOT>/v8/external/`，**项目外**） | ① 与 `v5/` `v6/` **零 import / 零读 / 零写**（v8 报告逐字声明；v5 全部 `.py/.sh` 聚合 md5 `9e5ab57ca0347eb64bf1000f5af692a3` 不变）② 单测 `pytest manu/etf_rotation/v8/tests -q`（最后已知 **222 passed @2026-12-11**，服务器 `ql` env）③ 产物 `payload.deliverables.complete=true` / `missing=[]` | **严格口径 A 股中短频宽截面选股**（bagged LightGBM，H=5，Top-K 25 / 缓冲 45）＋ PIT 行业 / 对数市值 strict 中性化 ＋ ST 过滤 ＋ 事件驱动回测（真 Exp-3 行业上限）。**用户 2026-12-10 指定为例外**（`rules.md §十四.196` 第 4 条）。**报告**：`manu/etf_rotation/v8/reports/v8_summary.md`（Phase 4 见 **§9.8**）＋ `phase3_strict.md §10` |
+
+- 🔴 **v8 不得写** `<RESULTS_ROOT>/{v1,v2,v3,v4,v5,v6}/**` 与 `<DATASET_ROOT>/{v2,v4,v5}/**`；只能落 `<RESULTS_ROOT>/v8/**` 与 `<DATASET_ROOT>/v8/**`（双根化铁律 §十六）。
+- 🔴 **状态四态归一 = 研究分支**（不进实盘）；「部分完成」的完成判据见 `v8_summary.md §9.8.6` 第 ⑥ 条。
+- 🔴 **2026-12-14 口径拍板**见 `rules.md §十四.199`；`ivol_60` 市场代理**仍未拍板**。
