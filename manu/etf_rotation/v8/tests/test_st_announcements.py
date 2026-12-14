@@ -367,3 +367,94 @@ def test_day_level_metrics_masks_inactive_ranges():
     assert m["tp"] == 3 and m["fp"] == 0 and m["fn"] == 0 and m["tn"] == 0
     with pytest.raises(KeyError, match="000002"):
         day_level_metrics(pred, gt, ["000002"], dates, active_ranges={"000001": ("2020-01-01", "2020-01-03")})
+
+
+# --------------------------------------------------------------------------------------
+# 2026-12-14 复验（深市 867 只重解析 precision 0.7422 → 0.9299 仍不达标）定位出的四类缺陷
+# --------------------------------------------------------------------------------------
+
+
+def test_revoke_not_approved_is_not_a_revoke():
+    """实测 000025：2005-06-04「申请撤消ST特别处理未获批准」被旧逻辑当成撤销 ⇒ fp=3515（全部交易日）。"""
+    assert classify_title("关于申请撤消ST特别处理未获批准的公告") == {}
+    assert classify_title("关于申请撤销退市风险警示未获通过的公告") == {}
+
+
+def test_revoked_object_phrase_is_not_a_new_implementation():
+    """实测 000981：2012-04-06「撤销公司股票实行其他特别处理」里的 `实行` 属于被撤销对象。"""
+    assert classify_title("关于撤销公司股票实行其他特别处理的公告") == {"other": False}
+    assert classify_title("关于撤销股票交易实行退市风险警示的公告") == {"delist": False}
+    # 有并列/继续标记 ⇒ 真的继续实施，不能被压掉
+    assert classify_title("关于撤销退市风险警示并继续被实施退市风险警示的公告") == {"delist": True}
+
+
+def test_old_regime_revoke_clears_both_flags():
+    """实测 000025：旧制度裸「特别处理」是单一口径 ⇒ 撤销必须同时关掉 delist 与 other。"""
+    assert classify_title("董事会关于撤销股票交易特别处理的公告") == {"delist": False, "other": False}
+    # 新制度措辞不受影响
+    assert classify_title("关于撤销退市风险警示及其他特别处理的公告") == {"delist": False, "other": False}
+    assert classify_title("董事会关于撤销退市风险警示的公告") == {"delist": False}
+
+
+def test_bare_delist_risk_wording_is_matched():
+    """实测 000677：2016-03-24「关于公司撤销股票交易退市风险的公告」不含「风险警示」四字。"""
+    assert classify_title("关于公司撤销股票交易退市风险的公告") == {"delist": False}
+    assert classify_title("关于公司股票交易被实行退市风险的公告") == {"delist": True}
+    # 「被提示存在退市风险」不是实施
+    assert classify_title("关于公司股票被提示存在退市风险的公告") == {}
+    assert classify_title("关于公司股票存在退市风险的提示性公告") == {}
+
+
+def test_000025_chain_closes_after_old_regime_revoke():
+    cal = pd.DatetimeIndex(pd.bdate_range("2005-01-01", "2007-12-31"))  # CAL 从 2012 起，覆盖不到 2006
+    rows = [
+        {"title": "关于申请撤消ST特别处理未获批准的公告", "date": "2005-06-04"},
+        {"title": "董事会关于撤销股票交易特别处理的公告", "date": "2006-03-07"},
+    ]
+    ev = events_from_announcements(rows, cal)
+    ev.append(
+        {
+            "eff_date": "2006-01-05",
+            "ann_date": "2006-01-04",
+            "changes": flags_from_name("GST特力A"),
+            "title": "关于变更股票简称及股权分置改革实施相关事项的公告",
+            "priority": 1,
+        }
+    )
+    got = [(r["start_date"], r["end_date"]) for r in build_intervals("000025", ev)]
+    assert got == [("2006-01-05", "2006-03-08")]
+
+
+def test_parse_name_change_rejects_non_short_name():
+    cal = pd.DatetimeIndex(pd.bdate_range("2011-01-01", "2012-12-31"))
+    bad = "生产和销售精对苯二甲酸（PTA）和聚酯纤维（涤纶）等相关产品"
+    text = f"公司名称变更为{bad}，证券简称变更为“{bad}”。"
+    assert parse_name_change_text(text, "关于变更公司名称和证券简称的公告", "2011-06-07", cal) is None
+    text = "自2011年6月8日起，公司证券简称变更为“10%”。"
+    assert parse_name_change_text(text, "关于变更证券简称的公告", "2011-06-07", cal) is None
+    text = "自2011年6月8日起，公司证券简称变更为“有色金属冶炼和压延加工业”。"
+    assert parse_name_change_text(text, "关于变更证券简称的公告", "2011-06-07", cal) is None
+
+
+def test_parse_name_change_drops_name_that_still_carries_revoked_flag():
+    """实测 000737 2012-05-21 / 000703 2011-06-07：撤销公告正文里抓到的是**旧简称**。"""
+    cal = pd.DatetimeIndex(pd.bdate_range("2011-01-01", "2013-12-31"))
+    text = "公司股票自2012年5月22日起撤销退市风险警示，股票简称由“*ST南风”变更为“*ST南风”。"
+    assert parse_name_change_text(text, "关于撤销股票交易退市风险警示的公告", "2012-05-21", cal) is None
+    text = "撤销其他特别处理的起始日：2011年6月8日。股票简称由“ST光华”变更为“ST光华”。"
+    assert parse_name_change_text(text, "关于撤销股票交易其他特别处理的公告", "2011-06-07", cal) is None
+    # 撤销退市风险警示后变成 ST（other 档）⇒ 不是冲突，必须保留
+    text = "自2011年8月26日起，公司股票简称由“*ST兰光”变更为“ST兰光”。"
+    ev = parse_name_change_text(text, "关于撤销公司股票交易退市风险警示的公告", "2011-08-19", cal)
+    assert ev is not None and ev["new_name"] == "ST兰光"
+    assert ev["changes"] == {"delist": False, "other": True, "period": False}
+
+
+def test_parse_name_change_ignores_far_historical_dated_change():
+    """实测 000005 / 000981：公告正文的历史背景把生效日拖到公告日前几个月。"""
+    cal = pd.DatetimeIndex(pd.bdate_range("2010-01-01", "2016-12-31"))
+    text = "历史背景：自2011年8月26日起，股票简称由“ST兰光”变更为“*ST兰光”。"
+    ev = parse_name_change_text(text, "关于变更证券简称的公告", "2015-04-06", cal)
+    assert ev is not None
+    assert ev["eff_date"] != "2011-08-26"
+    assert ev["eff_date"] == "2015-04-07"  # 回落 generic + 公告日下一个交易日

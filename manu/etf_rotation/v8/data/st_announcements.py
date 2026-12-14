@@ -48,7 +48,10 @@ SOURCE = "cninfo_announcement_title_pit"
 _TAG = re.compile(r"</?em>")
 _WS = re.compile(r"[\s\u3000]+")
 #: 风险警示关键词。`其他特别处理` 必须排在裸 `特别处理` 前面，否则会被后者截断。
-_RISK = r"(退市风险警示|其他风险警示|其他特别处理|特别处理)"
+#: 🔴 2026-12-14 实测补 `退市风险`（**必须排在最后**，否则会截断 `退市风险警示`）：
+#: 000677 的 2016-03-24 公告标题是「关于公司撤销股票交易退市风险的公告」——
+#: 不含「风险警示」四字，旧关键词表**整条漏抓**（实测 keyword 查询 total=1，只返回申请公告）。
+_RISK = r"(退市风险警示|其他风险警示|其他特别处理|特别处理|退市风险)"
 #: 实施类：被 / 实行 / 实施 / 将被 …（退市风险警示 | 其他风险警示 | 其他特别处理 | 特别处理），
 #: 第二个捕获组处理「退市风险警示、其他风险警示」这种**一个动词带并列宾语**的写法。
 _ON = re.compile(
@@ -60,6 +63,21 @@ _REVOKE = re.compile(
 )
 
 FLAGS = ("delist", "other", "period")
+
+#: 「撤销 X **并**继续被实施 X」里的并列/继续标记：出现这些词时，同关键词的实施是真的继续实施。
+_CONTINUE = ("并", "继续", "同时", "仍", "且")
+#: 🔴 2026-12-14 实测：000025 的「关于申请撤消ST特别处理未获批准的公告」被旧逻辑当成**撤销**
+#: ⇒ 区间被错误关掉后又因 GST 名称事件永远开着（fp=3515＝全部交易日）。
+_NOT_APPROVED = ("未获批准", "未获通过", "未获准", "不予批准", "未被批准")
+#: 实施子句（动词→关键词）内部出现这些词 ⇒ 只是风险提示（「被提示存在退市风险」），不是实施。
+_ON_SPAN_WARNINGS = ("存在", "面临", "可能", "风险提示")
+
+#: 证券简称合法性（名称事件专用）：PDF 正文里的「变更为 X」经常抓到公司业务描述 / 比例。
+#: 实测垃圾样本：`生产和销售精对苯二甲酸（PTA）和聚酯纤维（涤纶）等相关产品`、`10%`、
+#: `有色金属冶炼和压延加工业`。
+_NAME_BAD_CHARS = re.compile(r"[（）()【】\[\]、，,。；;：:%％]")
+_NAME_BAD_WORDS = ("生产", "销售", "冶炼", "加工", "有限", "集团", "公司", "项目", "资产", "权益", "业务", "产品", "等")
+_QUOTE_STRIP = re.compile(r"^[\"“”「」'‘’\s]+|[\"“”「」'‘’\s]+$")
 
 _DATE = r"(\d{4})年(\d{1,2})月(\d{1,2})日"
 _QUOTE_L = r"[\"“「]"
@@ -85,6 +103,36 @@ def _flag(keyword: str) -> str:
     return "other" if keyword in ("其他风险警示", "其他特别处理") else "delist"
 
 
+def _revoke_keywords(t: str) -> list[tuple[int, list[str]]]:
+    """标题里的撤销子句 → `[(起始位置, [关键词, ...]), ...]`。"""
+    return [(m.start(), [kw for kw in m.groups() if kw]) for m in _REVOKE.finditer(t)]
+
+
+def _flags_of_keyword(keyword: str) -> tuple[str, ...]:
+    """关键词 → 它能关掉的档位。
+
+    🔴 旧制度裸「特别处理」是**单一口径**（名称 GST / SST / ST 都算）：
+    实测 000025 的 2006-03-07「董事会关于撤销股票交易特别处理的公告」必须把 `delist` **和** `other`
+    一起关掉（当时 `other` 是 2006-01-04 名称事件 GST特力A 开的），否则区间永远开着（fp=3515）。
+    """
+    if keyword == "特别处理":
+        return ("delist", "other")
+    return (_flag(keyword),)
+
+
+def _suppressed_by_revoke(t: str, on_start: int, keyword: str, revokes: list[tuple[int, list[str]]]) -> bool:
+    """实施子句是否只是**被撤销对象**的一部分（而非「撤销 X 并继续实施 X」）。
+
+    实测 000981 的 2012-04-06「关于撤销公司股票实行其他特别处理的公告」：
+    `实行其他特别处理` 是被撤销的那件事，旧逻辑把它当成新的实施 ⇒ 区间关不掉。
+    判据：同关键词在此前被撤销，且撤销词与实施词之间**没有**并列/继续标记。
+    """
+    for start, kws in revokes:
+        if keyword in kws and start < on_start and not any(c in t[start:on_start] for c in _CONTINUE):
+            return True
+    return False
+
+
 def classify_title(title) -> dict[str, bool]:
     """公告标题 → **状态档位变更** `{"delist": bool, "other": bool, "period": bool}`。
 
@@ -99,6 +147,8 @@ def classify_title(title) -> dict[str, bool]:
         return {"period": True} if "首日" in t else {}
     if "可能" in t:  # 「可能被实施…」＝风险提示，不是事实
         return {}
+    if any(x in t for x in _NOT_APPROVED):  # 「申请撤消…未获批准」＝撤销**没发生**
+        return {}
     # 「存在被实施…风险」「面临…风险」「风险提示」都只是预警，不是状态变更。
     if any(x in t for x in ("存在被实施", "存在被实行", "面临", "风险提示")):
         return {}
@@ -110,14 +160,17 @@ def classify_title(title) -> dict[str, bool]:
     if "进展" in t:  # 「撤销…进展的提示性公告」
         return {}
     out: dict[str, bool] = {}
+    revokes = _revoke_keywords(t)
     # 先撤销、后实施：同一标题同时出现「撤销…并继续被实施…」时，显式继续实施应覆盖撤销。
-    for m in _REVOKE.findall(t):  # 撤销正则没有动词组 ⇒ m 的每一项都是关键词
-        for kw in m:
-            if kw:
-                out[_flag(kw)] = False
-    for m in _ON.findall(t):  # 只认**动词后面真的跟着**的关键词（不是「标题里出现过」）；m[0] 是动词
-        for kw in m[1:]:
-            if kw:
+    for _start, kws in revokes:
+        for kw in kws:
+            for f in _flags_of_keyword(kw):
+                out[f] = False
+    for m in _ON.finditer(t):  # 只认**动词后面真的跟着**的关键词（不是「标题里出现过」）；groups()[0] 是动词
+        if any(x in m.group(0) for x in _ON_SPAN_WARNINGS):  # 「被提示存在退市风险」不是实施
+            continue
+        for kw in m.groups()[1:]:
+            if kw and not _suppressed_by_revoke(t, m.start(), kw, revokes):
                 out[_flag(kw)] = True
     # 旧制度标题常省略动词（「退市风险警示的特别处理公告」），只在无撤销语义时兜底。
     if not out and "退市风险警示" in t and "特别处理" in t and "撤销" not in t and "撤消" not in t:
@@ -135,6 +188,23 @@ def flags_from_name(name) -> dict[str, bool]:
     n = re.sub(r"\s+", "", str(name or "")).upper()
     delist = "*ST" in n
     return {"delist": delist, "other": ("ST" in n and not delist), "period": "退" in n}
+
+
+def _valid_short_name(name: str) -> bool:
+    """名称事件抓到的「变更为 X」是否像**证券简称**（而非公司业务描述 / 比例 / 行业名）。
+
+    实测垃圾样本（2026-12-14 深市 867 只重解析）：
+    `生产和销售精对苯二甲酸（PTA）和聚酯纤维（涤纶）等相关产品`、`10%`、`有色金属冶炼和压延加工业`。
+    合法样本：`*ST海龙` / `ST光华` / `GST特力A` / `银亿股份` / `山子高科` / `珠江控股`。
+    """
+    n = str(name or "").strip()
+    if not 2 <= len(n) <= 10:
+        return False
+    if _NAME_BAD_CHARS.search(n):
+        return False
+    if any(w in n for w in _NAME_BAD_WORDS):
+        return False
+    return True
 
 
 def _explicit_trading_date(match, calendar: pd.DatetimeIndex) -> pd.Timestamp | None:
@@ -210,8 +280,21 @@ def parse_name_change_text(text, title, ann_day, calendar: pd.DatetimeIndex) -> 
     if dated:
         # 历史背景可能列旧变更；当前变更日期应最接近公告日，且不得晚于公告日太多。
         horizon = ann + pd.Timedelta(90, unit="D")
-        usable = [x for x in dated if x[0] <= horizon]
-        day, new_name, kind = max(usable or dated, key=lambda x: x[0])
+        # 🔴 2026-12-14 实测补下限：公告里「自 2013-03-29 起…变更为 *ST珠江」这类**历史背景**
+        # 会把生效日拖到公告日前几个月（000005 ann=2004-05-17 ⇒ eff=2003-05-12；
+        # 000981 ann=2012-04-06 ⇒ eff=2011-08-26）⇒ 早于公告日 45 天的候选一律视为历史背景。
+        floor = ann - pd.Timedelta(45, unit="D")
+        usable = [x for x in dated if floor <= x[0] <= horizon]
+        if usable:
+            day, new_name, kind = max(usable, key=lambda x: x[0])
+        elif generic:
+            new_name = generic[-1][1]
+            kind = "generic_change"
+            day = effective_date(ann, calendar, allow_end=True)
+            if day is None:
+                return None
+        else:
+            return None
     elif generic:
         new_name = generic[-1][1]
         kind = "generic_change"
@@ -221,13 +304,20 @@ def parse_name_change_text(text, title, ann_day, calendar: pd.DatetimeIndex) -> 
     else:
         return None
 
-    new_name = re.sub(r"^[：:，,、为是\s]+", "", new_name).strip()
-    if not new_name:
+    new_name = _QUOTE_STRIP.sub("", re.sub(r"^[：:，,、为是\s]+", "", new_name)).strip()
+    if not _valid_short_name(new_name):
+        return None
+    changes = flags_from_name(new_name)
+    # 🔴 撤销一致性：标题说「撤销 X」而正文抓到的简称**仍带 X 档**⇒ 抓到的是**旧简称**
+    # （实测 000737 2012-05-21「撤销退市风险警示」抓到 `*ST南风`；000703 2011-06-07
+    # 「撤销其他特别处理」抓到 `ST光华`）⇒ 丢弃该名称事件，交回标题状态机。
+    revoked = {f for _s, kws in _revoke_keywords(t) for kw in kws for f in _flags_of_keyword(kw)}
+    if any(changes.get(f) for f in revoked):
         return None
     return {
         "ann_date": str(ann.date()),
         "eff_date": str(pd.Timestamp(day).date()),
-        "changes": flags_from_name(new_name),
+        "changes": changes,
         "title": t,
         "new_name": new_name,
         "evidence": kind,
