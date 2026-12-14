@@ -10841,3 +10841,16 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
   - ⇒ **12-11 基线（OOS `2014-10-22~2026-09-17`、46 折、费后年化 31.52% / 33.19% / 31.17%）是旧 embargo 口径，不得当现役口径**；现役数字必须等改口径后的全量重跑。
 - 🔴 **未完成（v8 仍为「部分完成」）**：① 沪·北 **3,075 只**（SH 2,468 ＋ BJ 607）ST 抓取**已起活**（pid 2415368，日志 `<RESULTS_ROOT>/v8/st_ann_fetch_non_sz_20261214.log`，`--workers 2 --sleep 0.3`）→ 之后还要 `fetch-name` ＋ `consolidate`（产出 `st_status_pit_ann.csv` / `st_ann_manifest.json`）；② 全区间覆盖率报告（2012-09-06~2026-12-01）未跑；③ **D1 折几何 / D2 特征 NaN 门禁 / `ivol_60` 市场代理三项仍待用户拍板**；④ 改口径后**全量重跑未做**（必须带 `--dump-series`）⇒ 独立重算与同源对照因此未做；⑤ 服务器 `/tmp` 顶层 16 件未拍板。
 - **git / 同步**：本地 HEAD `bdfc7087` ＝ `ortegahz/manu_dev_v0` 远端 tip（`git ls-remote` 实测）；服务器 3 个改动文件 md5 双侧一致（`2b678fff890e349a4f7b44550b4f85b5` / `4473210afd07ef655dcaca22333ca4ea` / `3210798ec99be543b51ff493d46786a4`）。
+
+## 2026-12-14 续三 · ✅ 沪·北历史 ST 落表（3,075 只）＋ ST 缺口闭环 ＋ 独立重算工具链预演通过（🔴 全量重跑仍待拍板）
+
+- ✅ **沪·北 ST 重建全链完成**（项目外 <DATASET_ROOT>/v8/external/，仓库零数据）：
+  - fetch（4 关键词 + 旧制度「特别处理」）：**3,075/3,075 ok，11,027 行，0 error**，3,523 s（日志 <RESULTS_ROOT>/v8/st_ann_fetch_non_sz_20261214.log）；
+  - fetch-name（PDF/HTML/JS → 证券简称变更事件）：**3,075/3,075 ok，events 2,009 → 2,008**（后缀式撤销修复后少 1 条），pdf_fail 3，2,252 s；
+  - consolidate：**st_status_pit_ann.csv 643 行 / 443 只**（md5 0d81feaaed52b19d07c7fe32d3e005b5），n_missing_or_error_raw=0，n_with_name_events=755；
+  - **期末快照交叉核对 2,675 只仅 1 例不符**（603778 ST国晟：其 ST 公告日 **2026-12-08 晚于面板末 2026-12-01** ⇒ 属核对口径外，**非缺陷**）；修复前为 3 例（600703 三安光电 / 603843 *ST正平）。
+- 🔴 **再补两类撤销措辞缺陷**（commit 0b8bcd51 已 push）：① **后缀式**「风险词 + 撤销」（600703 2009-01-22「其他特别处理撤销」⇒ 旧前缀式正则整条漏判 ⇒ 区间自 2006-05-08 永远开着）；② **根本没提交撤销**（603843 2026-04-30「暂不提交撤销股票退市风险警示的提示性公告」被当成撤销 ⇒ 区间被错误关掉）。
+- ✅ **ST 缺口闭环**：load_st_pit() 现在合并 st_status_pit_ann.csv（**深市真值优先**，只补主表没有的标的）；fail-closed 门禁仍生效（st_ann_validation.json.pass=true ⇒ precision **0.9863** / recall **0.9866**，深市 867 只重验口径未回退）。⇒ **原「ST 未知 3,088 只」缺口已补**（压力测试 w_unk 的主要来源消除）。
+- ✅ **独立重算工具链预演通过**（**不替代正式全量重跑**）：40 只样本 × 46 折窗口化跑批（--dump-series，404.8 s）落 9 个 CSV（3 组 × nav / nav_gross / trades）→ probes/verify_metrics.py **69 项检查 0 失败、pass=true**（产物 phase3_dumpcheck40.json / phase3_dumpcheck40_series/）。
+- 🔴 **仍未完成**：① 全区间覆盖率报告（2012-09-06~2026-12-01）**在跑**（external_coverage_2012.json，256/3,515 日）；② **D1 折几何 / D2 特征 NaN 门禁 / ivol_60 市场代理三项待用户拍板**；③ 改口径后**全量重跑未做**（必须带 --dump-series）→ 独立重算与 --same-source-sample 800 只同源对照仍待正式跑；④ 退市股行业 250 只（北交所 430xxx ＋ 2 指数）仍缺；⑤ 服务器 /tmp 顶层 16 件未拍板。
+- **git / 同步**：本地 HEAD 0b8bcd51 ＝ 远端 tip；服务器 git reset --mixed 到同 commit（**服务器直连 GitHub 失败，改用 bundle 推送**），st_announcements.py / test_st_announcements.py md5 双侧一致（7add4b20… / d3a008ca…）；v8 单测 **333 passed**。

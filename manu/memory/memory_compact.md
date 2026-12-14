@@ -3168,3 +3168,11 @@ bash manu/etf_rotation/run_pipeline.sh --asof 2026-11-03
 - ✅ **退市股 PIT 兜底**：行业 `industry_sw_classify_pit.csv` 覆盖 **344/594**（未覆盖 250 ＝ 北交所 430xxx ＋ 2 指数）；股本 `shares_em_delisted.csv` **342 只 / 8,820 行**（可见日 = 变动日 + lag）。
 - 🔴 **补记 `1de85095`**：严格 embargo（`test_start = train_end + embargo + 1`）、折几何三模式（**默认仍 walk_forward**）、NaN 门禁四模式（**默认仍 none**）、当前行业快照默认关、ST loader fail-closed、`verify_metrics.py` ＋ `--dump-series`、`--same-source-sample`、覆盖率报告探针。⇒ **12-11 基线是旧 embargo 口径，不得当现役口径**。
 - 🔴 **仍未完成**：沪·北 3,075 只 ST 抓取**已起活**（pid 2415368）→ 还需 `fetch-name` ＋ `consolidate`；全区间覆盖率报告未跑；**D1 折几何 / D2 NaN 门禁 / `ivol_60` 三项待用户拍板**；改口径后全量重跑（带 `--dump-series`）＋ 独立重算 ＋ 同源对照未做。
+
+## 2026-12-14 续三 · ✅ 沪·北历史 ST 落表（3,075 只）＋ ST 缺口闭环 ＋ 独立重算预演通过
+
+- ✅ **沪·北 ST 全链完成**：fetch **3,075/3,075、11,027 行、0 error**；fetch-name **events 2,008**、pdf_fail 3；consolidate ⇒ **st_status_pit_ann.csv 643 行 / 443 只**；**期末快照交叉核对 2,675 只仅 1 例不符**（603778：ST 公告日 2026-12-08 晚于面板末 ⇒ 口径外）。
+- 🔴 **再补两类撤销措辞**（commit 0b8bcd51）：后缀式「风险词＋撤销」（600703）／「暂不提交撤销」（603843）。深市 validate 仍 **precision 0.9863 / recall 0.9866 / pass=true**；单测 **333 passed**。
+- ✅ **ST 缺口闭环**：load_st_pit() 合并 ann 表（深市真值优先）⇒ 原「ST 未知 3,088 只」缺口已补。
+- ✅ **独立重算工具链预演**：40 只 × 46 折 --dump-series（404.8 s）→ verify_metrics.py **69 项 0 失败 pass=true**（**不替代正式全量重跑**）。
+- 🔴 **仍未完成**：全区间覆盖率报告在跑；**D1 / D2 / ivol_60 待拍板**；改口径后全量重跑（带 --dump-series）＋ 同源对照未做；退市股行业 250 只仍缺；/tmp 16 件未拍板。
