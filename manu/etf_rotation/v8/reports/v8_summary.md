@@ -543,3 +543,11 @@ strict 中性化对**每一列因子**逐日做截面回归 `factor ~ 1 + 行业
 - 末日 2026-12-01：5,573 只活跃标的 ⇒ **ST 已知 5,560、未知仅 13 只**（ex-BSE 5,216 → 未知 13）。
 - 🔴 **对照 12-11 基线**：ST 覆盖 **49.97%（十五年不变）**、退市股 PIT 覆盖 **0%** ⇒ **两个最大缺口已闭环**。
 - **覆盖名单口径**（commit 8259770d）：st_ann_coverage.csv（3,075 只）＝ raw 抓取成功的全部沪 / 北标的；跑批 unknown_bare 排除覆盖名单内标的 ⇒ 40 只沪市样本重跑 **[stage1b] ST 状态未知标的 0 只**（旧口径 40 只全未知）。
+
+### 11.8 重跑前置体检：逐日截面厚度**零 fail-closed**（2026-12-14）
+
+- 探针 thickness_preflight.py（feat-dir = features_full_2012，workers 3 / 错峰 30 s，385 s，产物 thickness_preflight_2012.json）：
+  - **3,515 日 × 6,172 行/日 = 21,694,580 行**，44 个行业；
+  - **failclosed_dates_code = 0**（逐列口径 ＝ 跑批真实抛错集合）⇒ **任何 D1 折几何都不会再出现 12-11 上午「第 9 折 fail-closed」**（该判据逐日、与折几何无关）；
+  - thin_dates = 119 天，**全部落在 2012-06-13~2012-12-04 且 n_strict_usable = 0**（warmup 前缀）；skip_plan **无信号测试日 = 0**。
+- ⇒ **重跑前置已全部就绪**：外部数据闭环 ＋ 厚度零崩点 ＋ dump-series→verify_metrics 链预演通过；**只差 D1 / D2 / ivol_60 三项拍板**。

@@ -10872,3 +10872,12 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
 - ✅ **ST 覆盖名单口径生效**（commit 8259770d）：consolidate 增写 st_ann_coverage.csv（3,075 只，md5 96ee84534f379f2c835f26b8d971d738）；external.load_st_coverage() 与校验同一道 fail-closed 门禁；跑批 unknown_bare 排除覆盖名单内标的。
   - **端到端验证**：40 只沪市样本重跑（--skip-backtest）⇒ **[stage1b] ST 状态未知标的 0 只**（旧口径为 40 只全未知）。
 - 🔴 **仍未完成（v8 仍为「部分完成」）**：① **D1 折几何 / D2 特征 NaN 门禁 / ivol_60 市场代理三项待用户拍板**（D1 三选项与 D2 的 all_60d/any 已冒烟可跑；assert_only 实测 fail-closed 排除）；② 改口径后**全量重跑未做**（≈5.5 h，必须带 --dump-series）→ 独立重算与 --same-source-sample 800 只同源对照待正式跑；③ 退市股行业仍有 250 只（北交所 430xxx ＋ 2 指数）无 PIT 来源；④ 服务器 /tmp 顶层 16 件未拍板。
+
+## 2026-12-14 续六 · ✅ 重跑前置体检：逐日截面厚度**零 fail-closed**（任何 D1 折几何都不会崩）
+
+- ✅ **thickness preflight 已按新口径重跑**（feat_dir = features_full_2012，13 片逐片流式，workers 3 / 错峰 30 s，385 s；产物 <RESULTS_ROOT>/v8/thickness_preflight_2012.json）：
+  - **3,515 日（2012-06-13~2026-12-01）× 6,172 行/日 = 21,694,580 行**；44 个行业；
+  - **failclosed_dates_code = 0**（逐列口径 ＝ 跑批真实抛错集合）⇒ **任何折几何都不会再出现 12-11 上午「第 9 折 fail-closed」**（该判据是**逐日**的，与 D1 折几何无关）；
+  - thin_dates = **119 天，全部落在 2012-06-13~2012-12-04 且 n_strict_usable = 0**（warmup 前缀，本来就进不了 strict 中性化帧）；
+  - skip_plan：**n_test_days_no_signal = 0**；全跨度（2012-06-13 起）47 折 / 2,961 个 OOS 日。
+- ⇒ **重跑前置已全部就绪**：外部数据（行业 / 股本 / ST）闭环 ＋ 厚度体检零崩点 ＋ dump-series→verify_metrics 链已预演通过；**只差 D1 / D2 / ivol_60 三项拍板即可起 5.5 h 全量重跑**。
