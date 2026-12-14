@@ -458,3 +458,43 @@ def test_parse_name_change_ignores_far_historical_dated_change():
     assert ev is not None
     assert ev["eff_date"] != "2011-08-26"
     assert ev["eff_date"] == "2015-04-07"  # 回落 generic + 公告日下一个交易日
+
+
+def test_postfix_revoke_wording_is_matched():
+    """实测 600703：2009-01-22「其他特别处理**撤销**」——风险词在「撤销」之前。"""
+    assert classify_title("关于公司股票交易其他特别处理撤销的公告") == {"other": False}
+    assert classify_title("关于公司股票交易退市风险警示撤销的公告") == {"delist": False}
+    # 前缀式不受影响
+    assert classify_title("关于撤销其他风险警示暨停牌的公告") == {"other": False}
+
+
+def test_not_submitted_revoke_is_not_a_revoke():
+    """实测 603843：2026-04-30「关于**暂不提交**撤销股票退市风险警示的提示性公告」。"""
+    assert classify_title("正平股份关于暂不提交撤销股票退市风险警示的提示性公告") == {}
+    assert classify_title("关于不申请撤销退市风险警示的公告") == {}
+
+
+def test_600703_chain_closes_after_postfix_revoke():
+    """实测 600703 三安光电：2006 实行 → 2008 更名 ST三安 → 2009「其他特别处理撤销」必须关区间。"""
+    cal = pd.DatetimeIndex(pd.bdate_range("2005-01-01", "2010-12-31"))
+    rows = [
+        {"title": "关于股票交易实行退市风险警示特别处理的公告", "date": "2006-04-28"},
+        {"title": "关于公司股票交易其他特别处理撤销的公告", "date": "2009-01-22"},
+    ]
+    ev = events_from_announcements(rows, cal)
+    # 2008-07-09 更名公告的 PDF 名称事件（ST三安 ⇒ other=True）
+    ev.append(
+        {
+            "eff_date": "2008-07-14",
+            "ann_date": "2008-07-09",
+            "changes": flags_from_name("ST三安"),
+            "title": "关于公司更名及公司股票简称变更的公告",
+            "priority": 1,
+        }
+    )
+    got = [(r["start_date"], r["end_date"]) for r in build_intervals("600703", ev)]
+    # 测试日历是纯工作日（无五一假期）⇒ 2006-04-28 的下一个交易日是 05-01；真实日历是 05-08
+    assert got == [("2006-05-01", "2009-01-23")]
+    # 撤销公告正文抓到的仍是旧简称 ST三安 ⇒ 名称事件必须被撤销一致性丢弃
+    text = "公司股票交易其他特别处理撤销，证券简称变更为“ST三安”。"
+    assert parse_name_change_text(text, "关于公司股票交易其他特别处理撤销的公告", "2009-01-22", cal) is None
