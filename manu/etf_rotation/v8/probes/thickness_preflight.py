@@ -13,7 +13,7 @@
   4. 若按「跳过薄日期并披露」方案，全跨度 95 折里有多少**测试日**变成无信号日。
 
 口径（与 `probes/run_phase3_strict_windowed.py::_folds_windowed` 逐行同参）：
-  * 行业 = `build_industry_series(index, root=ext_root(), allow_bulk_fallback=True)`；
+  * 行业 = `build_industry_series(index, root=ext_root(), allow_bulk_fallback=False)`（当前快照含前视，默认禁用）；
   * 市值 = `build_log_mktcap_series(meta[["close","factor"]], root=ext_root(), index=factors.index)`；
   * `has_ext = ind.notna() & mc.notna()` ⇒ strict 中性化的**输入帧**（跑批里 `frame = f_win[has_ext]`）；
   * 回归参数数 **按 `features/neutralize.py` 实际构建设计矩阵的口径**：
@@ -102,7 +102,7 @@ def _scan_shard(task):
     ok = f[cols].notna().to_numpy()
     del f
     m = pd.read_parquet(Path(feat_dir) / item["meta_file"])
-    ind, _src = build_industry_series(idx, root=root_str, allow_bulk_fallback=True)
+    ind, _src = build_industry_series(idx, root=root_str, allow_bulk_fallback=False)
     mc = build_log_mktcap_series(m[["close", "factor"]], root=root_str, index=idx)
     del m
     has_ext = (ind.notna() & mc.notna()).to_numpy()

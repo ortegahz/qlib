@@ -2,9 +2,8 @@
 
 🔴 隔离纪律：本文件**不读、不写** `manu/etf_rotation/v5|v6`。
 
-背景：本工程**没有** ST 状态源（`config_v8.ST_STATUS_AVAILABLE is False`）⇒ 缺省不施加、只披露；
-但需求书要求「剔除 T 日处于 ST / *ST / 退市整理期」+「ST 5% 涨跌停」⇒ **代码路径必须就绪**，
-一旦调用方提供状态表即自动生效（形状不对 ⇒ 抛错，不静默忽略）。
+背景：外部 ST PIT 状态源已落盘，但 `build_universe` / `BacktestEngine` 仍要求调用方显式传入；
+不传即不施加并披露，形状不对 ⇒ 抛错，不静默忽略。
 """
 
 from __future__ import annotations

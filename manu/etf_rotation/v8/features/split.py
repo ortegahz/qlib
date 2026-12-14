@@ -6,11 +6,10 @@
   * 第 k 折（k = 0, 1, 2, ...）：
       - 训练窗 = `dates[k·predict : k·predict + train]`（长度 504）
       - 训练末日 = `train_end = k·predict + train − 1`
-      - 测试窗 = `dates[train_end + embargo : train_end + embargo + predict]`（长度 63）
-  * ⇒ **训练末 + embargo ≤ 测试首**（取等号）；被隔离掉的交易日正好是
-    `train_end+1 … train_end+embargo−1`（embargo−1 = H+1 = 6 天），
-    这 6 天正是**训练集最后一天的标签**（T+1 买 / T+1+H 卖）会用到的未来价
-    ⇒ 训练标签的信息窗口**恰好**落在隔离带内，测试集不与训练标签重叠。
+      - 测试窗 = `dates[train_end + embargo + 1 : train_end + embargo + 1 + predict]`（长度 63）
+  * ⇒ **训练末 + embargo < 测试首**（严格，不取等号）；被隔离掉的交易日正好是
+    `train_end+1 … train_end+embargo`（**完整 7 天**）。这覆盖训练集最后一天的标签
+    （T+1 买 / T+1+H 卖）会用到的未来价，并额外留出 1 天 ⇒ 测试集不与训练标签重叠。
   * 训练窗每折向前滑动 `predict` 个交易日 ⇒ 各折测试窗**互不重叠**且连续。
 
 跨折语义（必须知情）：第 k 折的训练窗会包含第 k−1 折的测试期
@@ -31,7 +30,11 @@ from ..config_v8 import EMBARGO_DAYS, PREDICT_DAYS, TRAIN_DAYS
 __all__ = [
     "InsufficientHistoryError",
     "SplitValidationError",
+    "assert_cross_fold_isolation",
     "assert_no_overlap",
+    "drop_previous_test_splits",
+    "fixed_block_splits",
+    "make_splits",
     "walk_forward_splits",
 ]
 
@@ -87,8 +90,8 @@ def walk_forward_splits(
         raise ValueError(f"embargo 不能为负，实际 {embargo}")
     seq = _as_sorted_dates(dates)
     total = len(seq)
-    # 第 0 折需要 dates[0 : train] + embargo + predict ⇒ 最少 train+embargo+predict-1 个交易日
-    need = train + embargo + predict - 1
+    # 第 0 折需要 train + embargo 个完整隔离日 + predict 个测试日
+    need = train + embargo + predict
     if total < need:
         raise InsufficientHistoryError(
             f"历史长度不足：{total} 个交易日，切不出 train={train} + embargo={embargo} + "
@@ -99,7 +102,7 @@ def walk_forward_splits(
     while True:
         train_start = k * predict
         train_end = train_start + train - 1
-        test_start = train_end + embargo
+        test_start = train_end + embargo + 1
         if test_start + predict > total:
             break
         splits.append(
@@ -112,16 +115,135 @@ def walk_forward_splits(
     return splits
 
 
+def fixed_block_splits(
+    dates: Sequence,
+    train: int = TRAIN_DAYS,
+    predict: int = PREDICT_DAYS,
+    embargo: int = EMBARGO_DAYS,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """固定分块推进：任一折训练窗与**所有更早折测试窗**互斥。
+
+    下一折训练起点 = 上一折测试末日之后，因此每折消耗
+    `train + embargo + predict` 个交易日。代价是 OOS 覆盖显著缩短。
+    """
+    train, predict, embargo = int(train), int(predict), int(embargo)
+    if train <= 0 or predict <= 0 or embargo < 0:
+        raise ValueError(f"非法切分参数 train={train}, predict={predict}, embargo={embargo}")
+    seq = _as_sorted_dates(dates)
+    total = len(seq)
+    need = train + embargo + predict
+    if total < need:
+        raise InsufficientHistoryError(f"历史长度不足：{total} < {need}")
+    step = train + predict + embargo
+    splits: list[tuple[np.ndarray, np.ndarray]] = []
+    k = 0
+    while True:
+        train_start = k * step
+        train_end = train_start + train - 1
+        test_start = train_end + embargo + 1
+        if test_start + predict > total:
+            break
+        splits.append(
+            (
+                np.arange(train_start, train_start + train, dtype=np.int64),
+                np.arange(test_start, test_start + predict, dtype=np.int64),
+            )
+        )
+        k += 1
+    return splits
+
+
+def drop_previous_test_splits(
+    dates: Sequence,
+    train: int = TRAIN_DAYS,
+    predict: int = PREDICT_DAYS,
+    embargo: int = EMBARGO_DAYS,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """滚动折，但每折训练窗剔除**上一折测试期**（训练下标允许不连续）。
+
+    只满足「训练窗不含上一折测试期」；更早折测试期仍可能留在训练窗内。
+    """
+    base = walk_forward_splits(dates, train, predict, embargo)
+    out: list[tuple[np.ndarray, np.ndarray]] = []
+    for k, (tr, te) in enumerate(base):
+        if k == 0:
+            out.append((tr, te))
+            continue
+        prev_test = base[k - 1][1]
+        keep = ~np.isin(tr, prev_test)
+        if not keep.any():
+            raise SplitValidationError(f"第 {k} 折剔除上一折测试期后训练窗为空")
+        out.append((tr[keep], te))
+    return out
+
+
+def assert_cross_fold_isolation(
+    splits: Sequence[tuple[np.ndarray, np.ndarray]],
+    *,
+    all_prior: bool,
+) -> None:
+    """校验训练窗是否与此前测试窗互斥。
+
+    `all_prior=True`  ⇒ 任意更早折（固定分块）；
+    `all_prior=False` ⇒ 只看上一折（drop-previous-test）。
+    """
+    if not splits:
+        raise SplitValidationError("splits 为空：没有可校验的切分")
+    for k, (tr, _te) in enumerate(splits):
+        if k == 0:
+            continue
+        prior = range(0, k) if all_prior else range(k - 1, k)
+        for j in prior:
+            overlap = np.intersect1d(np.asarray(tr), np.asarray(splits[j][1]))
+            if overlap.size:
+                raise SplitValidationError(
+                    f"第 {k} 折训练窗与第 {j} 折测试窗重叠 {overlap.size} 日：{overlap[:5].tolist()}"
+                )
+
+
+def make_splits(
+    dates: Sequence,
+    mode: str = "walk_forward",
+    train: int = TRAIN_DAYS,
+    predict: int = PREDICT_DAYS,
+    embargo: int = EMBARGO_DAYS,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """按显式模式构造并校验切分。
+
+    * `walk_forward`：现行滚动折（训练窗会含更早折测试期）
+    * `fixed_blocks`：训练窗与所有更早测试窗互斥
+    * `drop_previous_test`：只剔上一折测试期
+    """
+    if mode == "walk_forward":
+        splits = walk_forward_splits(dates, train, predict, embargo)
+        assert_no_overlap(splits, dates, embargo)
+        return splits
+    if mode == "fixed_blocks":
+        splits = fixed_block_splits(dates, train, predict, embargo)
+        assert_no_overlap(splits, dates, embargo)
+        assert_cross_fold_isolation(splits, all_prior=True)
+        return splits
+    if mode == "drop_previous_test":
+        splits = drop_previous_test_splits(dates, train, predict, embargo)
+        assert_no_overlap(splits, dates, embargo, require_contiguous=False, require_equal_lengths=False)
+        assert_cross_fold_isolation(splits, all_prior=False)
+        return splits
+    raise ValueError(f"未知 split mode: {mode!r}")
+
+
 def assert_no_overlap(
     splits: Sequence[tuple[np.ndarray, np.ndarray]],
     dates: Sequence,
     embargo: int = EMBARGO_DAYS,
+    *,
+    require_contiguous: bool = True,
+    require_equal_lengths: bool = True,
 ) -> None:
     """校验切分：训练/测试不重叠、隔离带足够、索引合法。**不合格即抛错**。
 
     逐折检查：
       1. 训练窗与测试窗**无交集**；
-      2. **训练末 + embargo ≤ 测试首**；
+      2. **训练末 + embargo < 测试首**（严格 embargo）；
       3. 下标在 `dates` 范围内、严格递增且连续（滚动窗的形状不变量）；
       4. 训练窗与测试窗长度一致（各折之间自洽）。
 
@@ -143,17 +265,19 @@ def assert_no_overlap(
                 raise SplitValidationError(
                     f"第 {fold} 折 {name} 下标越界：[{idx.min()}, {idx.max()}]，dates 长度 {total}"
                 )
-            if idx.size > 1 and not np.all(np.diff(idx) == 1):
+            if require_contiguous and idx.size > 1 and not np.all(np.diff(idx) == 1):
                 raise SplitValidationError(f"第 {fold} 折 {name} 窗口不连续/非递增：{idx[:5]}…")
+            if not require_contiguous and idx.size > 1 and not np.all(np.diff(idx) > 0):
+                raise SplitValidationError(f"第 {fold} 折 {name} 窗口不是严格递增：{idx[:5]}…")
         overlap = np.intersect1d(train_idx, test_idx)
         if overlap.size:
             raise SplitValidationError(f"第 {fold} 折训练/测试重叠：{overlap[:5].tolist()}…（共 {overlap.size} 个）")
         train_end = int(train_idx[-1])
         test_start = int(test_idx[0])
-        if train_end + embargo > test_start:
+        if train_end + embargo >= test_start:
             raise SplitValidationError(
-                f"第 {fold} 折隔离带不足：训练末 {train_end} + embargo {embargo} > 测试首 {test_start}"
+                f"第 {fold} 折隔离带不足：训练末 {train_end} + embargo {embargo} >= 测试首 {test_start}"
             )
     lengths = {(len(t), len(s)) for t, s in splits}
-    if len(lengths) > 1:
+    if require_equal_lengths and len(lengths) > 1:
         raise SplitValidationError(f"各折窗口长度不一致：{sorted(lengths)}")

@@ -771,8 +771,7 @@ class BacktestEngine:
                 "✅ 已按调用方传入的 st_status 施加 ST 过滤（信号日剔除，`st_filtered` 计数）"
                 "与 ST 5% 涨跌停（成交日判定）"
                 if self._st_keys
-                else "🔴 ST / *ST 状态源缺失（config_v8.ST_STATUS_AVAILABLE is False）"
-                "⇒ 本回测**未施加** ST 5% 涨跌停，也未剔除 ST 标的"
+                else "🔴 调用方未传 `st_status` ⇒ 本回测**未施加** ST 5% 涨跌停，也未剔除 ST 标的"
             ),
             "rebalance_rule": (
                 f"每 {self.h_days} 个交易日调仓一次（锚点=面板首个交易日，"

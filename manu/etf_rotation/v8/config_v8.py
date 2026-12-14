@@ -42,7 +42,7 @@ LIMIT_PCT: dict[str, float] = {
     "star": 0.20,      # 科创板
     "bse": 0.30,       # 北交所（需求书未提，按制度补齐）
 }
-ST_LIMIT_PCT: float = 0.05      # ⚠️ 无 ST 状态源 ⇒ 本轮**无法施加**，必须显式披露
+ST_LIMIT_PCT: float = 0.05      # 调用方传入 st_status 时按 ST 5% 涨跌停施加
 LIMIT_TOLERANCE: float = 1e-6   # 判定 open >= prev_close*(1+limit) 的容差
 MIN_LISTED_DAYS: int = 60       # 上市不满 60 个交易日的次新股剔除
 
@@ -71,9 +71,9 @@ ADJCLOSE_FORBIDDEN: bool = True
 CHANGE_FIELD_FORBIDDEN: bool = True
 
 # ---------------------------------------------------------------- 8. 数据缺口（必须显式披露，不得假装已处理）
-INDUSTRY_MAP_AVAILABLE: bool = False        # 无「个股 → 行业」映射（只有申万行业**指数**日线）
-SHARES_OUTSTANDING_AVAILABLE: bool = False  # 无股本 ⇒ 无市值 / 真实换手率 / 对数市值中性化
-ST_STATUS_AVAILABLE: bool = False           # 无 ST / *ST / 退市整理期状态
+INDUSTRY_MAP_AVAILABLE: bool = True         # 2026-12-14：cninfo PIT + 申万 PIT 兜底已落盘
+SHARES_OUTSTANDING_AVAILABLE: bool = True   # 2026-12-14：cninfo PIT + 东财退市股兜底已落盘
+ST_STATUS_AVAILABLE: bool = True            # 2026-12-14：深市真值 + 巨潮公告重建（须过校验）
 
 # 停牌表示（**实测口径**，2026-12-10，取证见 probes/probe_cn_data.py + reports/phase1_data_probe.md §2.3）：
 #   * 停牌 = **行存在但 OHLC 全 NaN**：实测 1/213（2024-01-02~2026-12-01）、1/566（2020 全年）

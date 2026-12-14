@@ -159,7 +159,8 @@ def test_data_conventions():
 
 
 # ---------------------------------------------------------------- 7. 缺口必须显式披露
-def test_known_gaps_are_disclosed_not_hidden():
-    assert C.INDUSTRY_MAP_AVAILABLE is False
-    assert C.SHARES_OUTSTANDING_AVAILABLE is False
-    assert C.ST_STATUS_AVAILABLE is False
+def test_external_pit_sources_are_available():
+    """2026-12-14：行业 / 股本 / ST 外部 PIT 源已落盘；缺表仍由 loader fail-closed。"""
+    assert C.INDUSTRY_MAP_AVAILABLE is True
+    assert C.SHARES_OUTSTANDING_AVAILABLE is True
+    assert C.ST_STATUS_AVAILABLE is True

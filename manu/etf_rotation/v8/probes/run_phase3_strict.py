@@ -175,10 +175,11 @@ def main() -> int:
     ap.add_argument("--h", type=int, default=H_DAYS)
     ap.add_argument("--ext-root", default="")
     ap.add_argument(
-        "--no-bulk-industry-fallback",
+        "--allow-current-industry-snapshot",
         action="store_true",
-        help="行业 PIT 缺失时**不**用乐咕乐股当前快照兜底（更严格，但覆盖更低）",
+        help="显式允许用乐咕乐股**当前**行业快照兜底（含前视成分；默认关）",
     )
+    ap.add_argument("--no-bulk-industry-fallback", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--baseline-phase3", default=DEFAULT_BASELINE_PHASE3)
     ap.add_argument("--baseline-signal", default=DEFAULT_BASELINE_SIGNAL)
     ap.add_argument(
@@ -245,7 +246,12 @@ def main() -> int:
             "full_run": False,
             "full_run_authorized": False,
             "external_root": str(root),
-            "bulk_industry_fallback": not args.no_bulk_industry_fallback,
+            "current_industry_snapshot_fallback": bool(
+                args.allow_current_industry_snapshot and not args.no_bulk_industry_fallback
+            ),
+            "bulk_industry_fallback": bool(
+                args.allow_current_industry_snapshot and not args.no_bulk_industry_fallback
+            ),
         "market_scope": args.market_scope,
         "st_filter": not args.no_st_filter,
             "note": "严格口径：行业/市值 PIT 中性化 + ST 过滤（仅深市有 PIT 源）+ 真 Exp-3 行业上限",
@@ -337,7 +343,9 @@ def main() -> int:
     # ---------- 阶段 4：外部数据 PIT 对齐 + 剔除缺数据行 ----------
     t0 = time.perf_counter()
     ind_all, ind_src_all = build_industry_series(
-        factors.index, root=root, allow_bulk_fallback=not args.no_bulk_industry_fallback
+        factors.index,
+        root=root,
+        allow_bulk_fallback=bool(args.allow_current_industry_snapshot and not args.no_bulk_industry_fallback),
     )
     mc_all = build_log_mktcap_series(panel, root=root, index=factors.index)
     has_ext = ind_all.notna() & mc_all.notna()

@@ -2,9 +2,8 @@
 
 🔴 隔离纪律：本模块**不 import、不读、不写** `manu/etf_rotation/v5|v6` 的任何文件。
 
-🔴 数据现实（`v8/config_v8.py` 第 8 节，实测）：
-  * `INDUSTRY_MAP_AVAILABLE = False`  —— 无「个股 → 行业」映射（只有申万行业**指数**日线）；
-  * `SHARES_OUTSTANDING_AVAILABLE = False` —— 无股本 ⇒ 无市值 ⇒ 无对数市值。
+外部 PIT 行业 / 股本源已落盘（`config_v8.py` 第 8 节）；本函数仍只相信**调用方实际传入**
+的 `industry_map` / `log_mktcap`，不因全局常量 True 而自动补值。
 
 因此本模块提供**两种显式模式**，**绝不静默跳过**：
   * `mode="strict"`（默认）：缺行业映射 / 缺对数市值 ⇒ **fail-closed 抛
@@ -264,17 +263,13 @@ def neutralize(
             raise MissingNeutralizationData(
                 "strict 中性化缺数据（fail-closed）："
                 + "；".join(missing)
-                + "。当前 config_v8.INDUSTRY_MAP_AVAILABLE="
-                + str(INDUSTRY_MAP_AVAILABLE)
-                + " / SHARES_OUTSTANDING_AVAILABLE="
-                + str(SHARES_OUTSTANDING_AVAILABLE)
-                + " ⇒ 只能显式降级：mode='degraded'（结果会被标注降级）。"
+                + "。外部 PIT 源虽可用，但调用方未传入有效序列 ⇒ 只能显式降级："
+                "mode='degraded'（结果会被标注降级）。"
             )
     else:
         report["reason"] = (
-            "行业映射与股本缺失（config_v8.INDUSTRY_MAP_AVAILABLE="
-            f"{INDUSTRY_MAP_AVAILABLE} / SHARES_OUTSTANDING_AVAILABLE={SHARES_OUTSTANDING_AVAILABLE}"
-            "）⇒ 降级为「截面去均值 + 排序标准化」，**未做**行业/市值中性化。"
+            "调用方未提供有效行业映射 / 对数市值序列 ⇒ 降级为「截面去均值 + 排序标准化」，"
+            "**未做**行业/市值中性化。"
         )
 
     all_symbols = set(frame.index.get_level_values("symbol"))

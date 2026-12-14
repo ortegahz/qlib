@@ -30,6 +30,7 @@ __all__ = [
     "FACTORS",
     "FactorSpec",
     "compute_factors",
+    "feature_nan_gate",
     "factor_names",
     "prepare_panel",
 ]
@@ -359,6 +360,31 @@ FACTORS: dict[str, FactorSpec] = dict(_REGISTRY)
 def factor_names() -> list[str]:
     """全部因子名（注册顺序）。"""
     return list(FACTORS)
+
+
+def feature_nan_gate(frame: pd.DataFrame, mode: str) -> tuple[np.ndarray, np.ndarray]:
+    """特征 NaN 门禁 → `(keep_mask, bad_mask)`，均与 `frame` 同长。
+
+    * `none`：不检查、不剔除（现行行为）
+    * `all_60d`：剔除 60 日因子列**全 NaN** 的行
+    * `any`：剔除任一因子列 NaN 的行
+    * `assert_only`：不改样本池；调用方若在入选行里发现 `bad_mask` 必须抛错
+    """
+    if mode not in ("none", "all_60d", "any", "assert_only"):
+        raise ValueError(f"未知 feature_nan_gate: {mode!r}")
+    n = len(frame)
+    if mode == "none":
+        return np.ones(n, dtype=bool), np.zeros(n, dtype=bool)
+    if mode == "any":
+        bad = frame.isna().any(axis=1).to_numpy(dtype=bool)
+        return ~bad, bad
+    cols60 = [c for c in frame.columns if c in FACTORS and FACTORS[c].window == 60]
+    if not cols60:
+        raise ValueError("frame 不含任何 60 日因子列，无法施加 all_60d / assert_only 门禁")
+    bad = frame[cols60].isna().all(axis=1).to_numpy(dtype=bool)
+    if mode == "all_60d":
+        return ~bad, bad
+    return np.ones(n, dtype=bool), bad
 
 
 def compute_factors(

@@ -23,7 +23,11 @@ from v8.config_v8 import EMBARGO_DAYS, H_DAYS, PREDICT_DAYS, TRAIN_DAYS  # noqa:
 from v8.features.split import (  # noqa: E402
     InsufficientHistoryError,
     SplitValidationError,
+    assert_cross_fold_isolation,
     assert_no_overlap,
+    drop_previous_test_splits,
+    fixed_block_splits,
+    make_splits,
     walk_forward_splits,
 )
 
@@ -37,7 +41,7 @@ def _dates(n: int = N_DAYS) -> pd.DatetimeIndex:
 def _expected_fold_count(total: int, train: int, predict: int, embargo: int) -> int:
     n = 0
     k = 0
-    while k * predict + train - 1 + embargo + predict <= total:
+    while k * predict + train + embargo + predict <= total:
         n += 1
         k += 1
     return n
@@ -67,13 +71,14 @@ def test_train_and_test_do_not_overlap_within_fold():
 
 
 def test_embargo_gap_is_respected():
-    """训练末 + embargo ≤ 测试首（取等号）。"""
+    """训练末 + embargo < 测试首（严格 embargo，完整隔离 7 个交易日）。"""
     dates = _dates()
     for train_idx, test_idx in walk_forward_splits(dates):
         train_end = int(train_idx[-1])
         test_start = int(test_idx[0])
-        assert train_end + EMBARGO_DAYS <= test_start
-        assert train_end + EMBARGO_DAYS == test_start
+        assert train_end + EMBARGO_DAYS < test_start
+        assert train_end + EMBARGO_DAYS + 1 == test_start
+        assert test_start - train_end - 1 == EMBARGO_DAYS
 
 
 def test_embargo_band_covers_training_label_horizon():
@@ -144,7 +149,7 @@ def test_assert_no_overlap_rejects_empty_splits():
 
 # --------------------------------------------------------------------- 边界（必须抛错）
 def test_insufficient_history_raises():
-    need = TRAIN_DAYS + EMBARGO_DAYS + PREDICT_DAYS - 1
+    need = TRAIN_DAYS + EMBARGO_DAYS + PREDICT_DAYS
     dates = _dates(need - 1)
     with pytest.raises(InsufficientHistoryError):
         walk_forward_splits(dates)
@@ -184,5 +189,47 @@ def test_custom_windows():
     for train_idx, test_idx in splits:
         assert len(train_idx) == 20
         assert len(test_idx) == 5
-        assert int(train_idx[-1]) + 2 == int(test_idx[0])
+        assert int(train_idx[-1]) + 2 + 1 == int(test_idx[0])
     assert_no_overlap(splits, dates, embargo=2)
+
+
+# --------------------------------------------------------------------- 严格隔离候选几何
+@pytest.mark.parametrize("train,n_folds,n_oos", [(504, 6, 378), (252, 10, 630), (126, 17, 1071)])
+def test_fixed_block_geometry_matches_audited_counts(train, n_folds, n_oos):
+    dates = _dates(3515)
+    splits = fixed_block_splits(dates, train=train, predict=PREDICT_DAYS, embargo=EMBARGO_DAYS)
+    assert len(splits) == n_folds
+    assert sum(len(te) for _tr, te in splits) == n_oos
+    assert_no_overlap(splits, dates, embargo=EMBARGO_DAYS)
+    assert_cross_fold_isolation(splits, all_prior=True)
+
+
+def test_walk_forward_fails_cross_fold_isolation():
+    splits = walk_forward_splits(_dates(2000))
+    with pytest.raises(SplitValidationError, match="训练窗与第 0 折测试窗重叠"):
+        assert_cross_fold_isolation(splits, all_prior=True)
+
+
+def test_drop_previous_test_removes_only_immediate_prior_test():
+    dates = _dates(2000)
+    base = walk_forward_splits(dates)
+    splits = drop_previous_test_splits(dates)
+    assert len(splits) == len(base)
+    assert np.array_equal(splits[0][0], base[0][0])
+    for k in range(1, len(splits)):
+        assert np.intersect1d(splits[k][0], base[k - 1][1]).size == 0
+        expected = base[k][0][~np.isin(base[k][0], base[k - 1][1])]
+        assert np.array_equal(splits[k][0], expected)
+    assert_no_overlap(splits, dates, require_contiguous=False, require_equal_lengths=False)
+    assert_cross_fold_isolation(splits, all_prior=False)
+    with pytest.raises(SplitValidationError):
+        assert_cross_fold_isolation(splits, all_prior=True)
+
+
+def test_make_splits_modes_and_unknown():
+    dates = _dates(2000)
+    assert len(make_splits(dates, "walk_forward")) == len(walk_forward_splits(dates))
+    assert len(make_splits(dates, "fixed_blocks")) == len(fixed_block_splits(dates))
+    assert len(make_splits(dates, "drop_previous_test")) == len(drop_previous_test_splits(dates))
+    with pytest.raises(ValueError, match="未知 split mode"):
+        make_splits(dates, "bad")

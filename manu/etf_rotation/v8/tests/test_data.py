@@ -200,10 +200,10 @@ def test_universe_flags_are_consistent(universe):
     assert (universe["tradable"] == (universe["reason"] == "")).all()
 
 
-def test_universe_summary_discloses_st_gap(universe):
+def test_universe_summary_discloses_unapplied_st_filter(universe):
     s = universe_summary(universe)
     assert s["st_filter_applied"] is False
-    assert s["st_status_available"] is False
+    assert s["st_status_available"] is True  # 外部 PIT 源可用；本调用未传 st_status
     assert "ST" in s["st_disclosure"]
     assert set(s["reason_counts"]) == set(REASON_CODES)
     assert 0.0 < s["tradable_ratio"] < 1.0

@@ -13,8 +13,7 @@
   🔴 排名在 score 缺失（NaN）时**不可判** ⇒ 一律按「跌出缓冲区」处理（不静默保留）。
   🔴 被缓冲区剔掉的持仓**本轮不再买回**（否则等于悄悄撤销缓冲区）。
 * **Exp-3 `optimized`**：组合优化器 = **单行业暴露上限 ≤ 20%** + **换手率惩罚项**。
-  🔴 **无「个股 → 行业」映射**（`config_v8.INDUSTRY_MAP_AVAILABLE is False`）⇒
-  `industry_map=None` 时：
+  🔴 调用方未传 `industry_map` 时：
     - `strict=True` ⇒ **fail-closed 抛错** `IndustryMapMissingError`（不静默降级）；
     - `strict=False`（degraded）⇒ 放弃行业上限、**只保留换手惩罚**，并在**三处披露**：
       ① 返回值 `attrs` ② `warnings.warn` ③ `logger.warning`（**不许静默跳过**）。
@@ -464,13 +463,12 @@ def build_target_weights(
         if strict:
             raise IndustryMapMissingError(
                 "optimized 模式缺少行业映射（industry_map=None）：单行业暴露上限无法施加 "
-                "⇒ strict 模式 fail-closed。config_v8.INDUSTRY_MAP_AVAILABLE is False"
-                "（本轮无个股→行业数据源）。"
+                "⇒ strict 模式 fail-closed。"
             )
         degraded = True
         reason = (
             "🔴 降级披露：optimized 模式在**无行业映射**下运行"
-            "（industry_map=None；config_v8.INDUSTRY_MAP_AVAILABLE is False）"
+            "（industry_map=None）"
             "⇒ **单行业暴露上限未施加**，只保留了换手惩罚项。"
         )
 

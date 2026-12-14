@@ -8,8 +8,8 @@
     实测 1/213~1/566）⇒ 停牌行按不可交易处理（`config_v8.NAN_OHLC_ROWS_TREATED_AS_UNTRADABLE`）
   * **缺行**只出现在**未上市 / 已退市**区间（上市区间内缺行实测 = 0）；`suspended_missing_row` 因此
     只保留为「上市区间内缺行」的兜底码（实测不触发），未上市 / 已退市的缺行由前面的原因码命中
-  * 🔴 ST / *ST / 退市整理期：本工程**无状态源** ⇒ 缺省**不施加**（`ST_FILTER_APPLIED = False` + 显式披露）；
-    但**代码路径已就绪**：调用方传入 `st_status` 表即可按 `REASON_ST` 剔除（fail-closed：形状不对直接抛错）
+  * ST / *ST / 退市整理期：外部 PIT 状态源已落盘；`build_universe` 仍要求调用方**显式传入**
+    `st_status` 才施加（缺省 `ST_FILTER_APPLIED = False` + 显式披露；形状不对直接抛错）
 
 原因码判定优先级（同一 (date, symbol) 可能同时命中多个条件，先命中先记）::
 
@@ -46,12 +46,11 @@ REASON_CODES: tuple[str, ...] = (
     REASON_ST,
 )
 
-#: 🔴 本轮**未施加** ST 过滤（无「个股 → ST 状态」数据源）
+#: 缺省调用**未传** `st_status` ⇒ 不施加；正式跑批由调用方传入外部 PIT 表。
 ST_FILTER_APPLIED: bool = False
 ST_DISCLOSURE: str = (
-    "🔴 ST / *ST / 退市整理期状态表缺失（config_v8.ST_STATUS_AVAILABLE is False）⇒ "
-    "本轮**未施加** ST 5% 涨跌停、也**未剔除** ST 标的；可交易池里可能含 ST 股，"
-    "该口径差必须在任何对外结论里显式披露。"
+    "🔴 调用方未传 `st_status` ⇒ 本次**未施加** ST / *ST / 退市整理期过滤；"
+    "可交易池里可能含 ST 股，该口径差必须在任何对外结论里显式披露。"
 )
 
 _OHLC = ("open", "high", "low", "close")
@@ -61,7 +60,7 @@ def _st_mask(idx: pd.MultiIndex, st_status) -> np.ndarray:
     """把调用方给的 ST 状态表对齐到 `idx`（True = 该 (date, symbol) 处于 ST / *ST / 退市整理期）。
 
     接受：`DataFrame`（含 `is_st` 列，索引 MultiIndex(date, symbol)）/ `Series`（同上）/ `Mapping[(date, symbol)] → bool`。
-    🔴 状态表**由调用方提供**（本工程无 ST 状态源）；给错形状 ⇒ 直接抛错（fail-closed，不静默忽略）。
+    🔴 状态表**由调用方提供**（外部 PIT 源由 loader 读取）；给错形状 ⇒ 直接抛错（fail-closed，不静默忽略）。
     """
     if isinstance(st_status, pd.DataFrame):
         if "is_st" not in st_status.columns:

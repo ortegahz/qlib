@@ -62,10 +62,10 @@ from v8.features.chunked import (  # noqa: E402
     read_meta,
     write_features_chunked,
 )
-from v8.features.factors import compute_factors  # noqa: E402
+from v8.features.factors import compute_factors, feature_nan_gate  # noqa: E402
 from v8.features.label import build_labels, winsorize_mad, zscore  # noqa: E402
 from v8.features.neutralize import neutralize  # noqa: E402
-from v8.features.split import assert_no_overlap, walk_forward_splits  # noqa: E402
+from v8.features.split import make_splits  # noqa: E402
 from v8.models.bagging import BaggedModel  # noqa: E402
 from v8.models.gbdt import GBDTModel  # noqa: E402
 from v8.probes.run_phase3_ablation import _jsonable, _res, _write, _yearly, sample_symbols  # noqa: E402
@@ -74,7 +74,8 @@ from v8.probes.run_phase3_strict import _is_index_like, _perf_row  # noqa: E402
 DEFAULT_OUT = "/mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full.json"
 DEFAULT_FEAT_DIR = "/mnt/data/siping/datasets/manu/etf_rotation/datasets/v8/features_full"
 #: 🔴 2026-12-14 用户拍板（`rules.md §十四.199` 第 2 条 ①）：全量严格口径起点 **S=2012-09-06**
-#: （逐日截面厚度体检 T=100 档 ⇒ 46 折 / OOS 2014-10-22~2026-09-17）⇒ 写成默认值。
+#: （逐日截面厚度体检 T=100 档 ⇒ 46 折）⇒ 写成默认值；严格 embargo 后的 OOS 起止日
+#: 以**下一次全量重跑产物**为准，旧基线日期不再当作现役口径。
 #: 旧默认 `2000-01-04`（95 折）在 2004-06-30~2011-08-23 有 **334 个 strict fail-closed 日** ⇒ 不可作默认。
 DEFAULT_START = "2012-09-06"
 DEFAULT_END = "2026-12-01"
@@ -205,6 +206,11 @@ def drop_index_like(symbols) -> tuple[list[str], int]:
 def board_counts_of(symbols) -> dict[str, int]:
     """板块计数（main / chinext / star / bse）—— 只数**已剔除指数**的标的。"""
     return {b: sum(1 for s in symbols if board_of(s) == b) for b in ("main", "chinext", "star", "bse")}
+
+
+def allow_current_industry_snapshot(args) -> bool:
+    """当前行业快照含前视成分：默认关，只有显式 opt-in 才允许。"""
+    return bool(getattr(args, "allow_current_industry_snapshot", False) and not getattr(args, "no_bulk_industry_fallback", False))
 
 
 def build_stage1_universe(
@@ -526,7 +532,7 @@ def _folds_in_memory(panel, universe, mkt, dates_all, splits, args, root):
     """整段内存路径（用于与窗口化路径**逐位比对**）。"""
     factors = compute_factors(panel, market_ret=mkt)
     ind, _ = build_industry_series(
-        factors.index, root=root, allow_bulk_fallback=not args.no_bulk_industry_fallback
+        factors.index, root=root, allow_bulk_fallback=allow_current_industry_snapshot(args)
     )
     mc = build_log_mktcap_series(panel, root=root, index=factors.index)
     has_ext = (ind.notna() & mc.notna()).to_numpy()
@@ -538,13 +544,19 @@ def _folds_in_memory(panel, universe, mkt, dates_all, splits, args, root):
     date_level = pd.DatetimeIndex(idx.get_level_values("date"))
     tradable = universe["tradable"].reindex(idx).fillna(False).to_numpy(dtype=bool)
     y_raw_al = y_raw.reindex(idx)
-    ok = tradable & y_raw_al.notna().to_numpy()
+    base_ok = tradable & y_raw_al.notna().to_numpy()
+    gate_keep, gate_bad = feature_nan_gate(frame, str(args.feature_nan_gate))
+    ok = base_ok & gate_keep
     preds: list[pd.Series] = []
     labels: list[pd.Series] = []
     for tr_idx, te_idx in splits:
         tr_dates, te_dates = dates_all[tr_idx], dates_all[te_idx]
         m_tr = ok & np.asarray(date_level.isin(tr_dates), dtype=bool)
         m_te = ok & np.asarray(date_level.isin(te_dates), dtype=bool)
+        if str(args.feature_nan_gate) == "assert_only":
+            selected = base_ok & gate_bad & np.asarray(date_level.isin(tr_dates) | date_level.isin(te_dates), dtype=bool)
+            if selected.any():
+                raise ValueError(f"第 {len(preds)} 折入选行含 60 日因子全 NaN：{int(selected.sum())} 行（assert_only）")
         X_tr, X_te = neut[m_tr], neut[m_te]
         preds.append(
             _fit_predict_fold(
@@ -572,7 +584,7 @@ def _folds_windowed(feat_dir, dates_all, splits, args, root, payload):
         f_win, y_win = read_features(feat_dir, start=win_start, end=win_end)
         m_win = read_meta(feat_dir, start=win_start, end=win_end)
         ind_w, _ = build_industry_series(
-            f_win.index, root=root, allow_bulk_fallback=not args.no_bulk_industry_fallback
+            f_win.index, root=root, allow_bulk_fallback=allow_current_industry_snapshot(args)
         )
         mc_w = build_log_mktcap_series(
             m_win[["close", "factor"]], root=root, index=f_win.index
@@ -586,9 +598,19 @@ def _folds_windowed(feat_dir, dates_all, splits, args, root, payload):
         date_level = pd.DatetimeIndex(idx.get_level_values("date"))
         tradable = m_win["tradable"].reindex(idx).fillna(False).to_numpy(dtype=bool)
         y_raw_al = y_win.reindex(idx)
-        ok = tradable & y_raw_al.notna().to_numpy()
+        base_ok = tradable & y_raw_al.notna().to_numpy()
+        gate_keep, gate_bad = feature_nan_gate(frame, str(args.feature_nan_gate))
+        ok = base_ok & gate_keep
         m_tr = ok & np.asarray(date_level.isin(tr_dates), dtype=bool)
         m_te = ok & np.asarray(date_level.isin(te_dates), dtype=bool)
+        if str(args.feature_nan_gate) == "assert_only":
+            selected = base_ok & gate_bad & np.asarray(date_level.isin(tr_dates) | date_level.isin(te_dates), dtype=bool)
+            if selected.any():
+                raise ValueError(f"第 {k} 折入选行含 60 日因子全 NaN：{int(selected.sum())} 行（assert_only）")
+        payload["stages"]["walk_forward"]["feature_nan_excluded_rows_fold_sum"] = int(
+            payload["stages"]["walk_forward"].get("feature_nan_excluded_rows_fold_sum", 0)
+            + int((base_ok & ~gate_keep).sum())
+        )
         X_tr, X_te = neut[m_tr], neut[m_te]
         preds.append(_fit_predict_fold(X_tr, y_std_w.reindex(idx)[m_tr], date_level[m_tr].to_numpy(), X_te, seeds, args.num_threads))
         labels.append(y_raw_al[m_te])
@@ -617,9 +639,31 @@ def main() -> int:
     ap.add_argument("--num-threads", type=int, default=8)
     ap.add_argument("--seeds", default="0,1,2,3,4")
     ap.add_argument("--symbol-chunk", type=int, default=DEFAULT_SYMBOL_CHUNK)
+    ap.add_argument(
+        "--split-mode",
+        choices=["walk_forward", "fixed_blocks", "drop_previous_test"],
+        default="walk_forward",
+        help="折几何；用户拍板前保持现行 walk_forward，不替用户决定",
+    )
+    ap.add_argument(
+        "--feature-nan-gate",
+        choices=["none", "all_60d", "any", "assert_only"],
+        default="none",
+        help="特征 NaN 门禁；用户拍板范围前保持现行 none",
+    )
+    ap.add_argument(
+        "--same-source-sample",
+        action="store_true",
+        help="n_stocks 抽样先剔指数与北交所，使其与全量候选池同口径",
+    )
     ap.add_argument("--deadline-sec", type=float, default=0.0, help="0 = 不设截止")
     ap.add_argument("--ext-root", default="")
-    ap.add_argument("--no-bulk-industry-fallback", action="store_true")
+    ap.add_argument(
+        "--allow-current-industry-snapshot",
+        action="store_true",
+        help="显式允许用乐咕乐股**当前**行业快照兜底（含前视成分；默认关）",
+    )
+    ap.add_argument("--no-bulk-industry-fallback", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--no-st-filter", action="store_true")
     ap.add_argument(
         "--validate-in-memory",
@@ -627,6 +671,12 @@ def main() -> int:
         help="小样本校验：同时跑整段内存路径并与窗口化路径**逐位比对**预测分",
     )
     ap.add_argument("--skip-backtest", action="store_true", help="只跑到预测分（校验用）")
+    ap.add_argument(
+        "--dump-series",
+        action="store_true",
+        help="把每组的 NAV / NAV_费前 / 逐笔成交落成 CSV，供 `probes/verify_metrics.py` **独立重算**（2026-12-14）",
+    )
+    ap.add_argument("--dump-dir", default="", help="序列落盘目录；缺省 = <out 去后缀>_series/")
     # ---------------- Milestone 0（2026-12-11）新增开关 ----------------
     ap.add_argument(
         "--warmup-days",
@@ -672,6 +722,7 @@ def main() -> int:
     )
 
     inst = src.instruments()
+    sample_counts = None
     if args.symbols_file:
         symbols = [
             ln.strip()
@@ -679,7 +730,15 @@ def main() -> int:
             if ln.strip()
         ]
     elif int(args.n_stocks) > 0:
-        symbols, _ = sample_symbols(inst, start, end, int(args.n_stocks), args.seed)
+        symbols, sample_counts = sample_symbols(
+            inst,
+            start,
+            end,
+            int(args.n_stocks),
+            args.seed,
+            exclude_bse=bool(args.same_source_sample),
+            exclude_index_like=bool(args.same_source_sample),
+        )
     else:
         symbols = sorted({str(s) for s in inst["symbol"].astype(str)})
     # 🔴 先剔指数、再统计板块 ⇒ sum(board_counts) == n_symbols（2026-12-14 修「差 6 只」）
@@ -707,6 +766,10 @@ def main() -> int:
             "n_symbols": len(symbols),
             "board_counts": board_counts,
             "n_index_like_excluded": int(n_index_like),
+            "same_source_sample": bool(args.same_source_sample),
+            "sample_board_counts": sample_counts if int(args.n_stocks) > 0 else None,
+            "split_mode": str(args.split_mode),
+            "feature_nan_gate": str(args.feature_nan_gate),
             "seed": args.seed,
             "h_days": int(args.h),
             "top_k": TOP_K,
@@ -719,7 +782,8 @@ def main() -> int:
             "bagging_seeds": [int(s) for s in str(args.seeds).split(",") if s.strip()],
             "num_threads": args.num_threads,
             "external_root": str(root),
-            "bulk_industry_fallback": not args.no_bulk_industry_fallback,
+            "current_industry_snapshot_fallback": allow_current_industry_snapshot(args),
+            "bulk_industry_fallback": allow_current_industry_snapshot(args),  # 向后兼容字段名
             "st_filter": not args.no_st_filter,
             "windowed": True,
             "symbol_chunk": int(args.symbol_chunk),
@@ -770,10 +834,20 @@ def main() -> int:
     )
 
     dates_all = fold_calendar(panel.index.get_level_values("date").unique(), start)
-    splits = walk_forward_splits(dates_all, TRAIN_DAYS, PREDICT_DAYS, EMBARGO_DAYS)
-    assert_no_overlap(splits, dates_all, EMBARGO_DAYS)
-    payload["stages"]["walk_forward"] = {"n_folds": len(splits), "folds_done": 0}
-    print(f"[stage1] 折数 = {len(splits)}（train={TRAIN_DAYS}/embargo={EMBARGO_DAYS}/predict={PREDICT_DAYS}）", flush=True)
+    splits = make_splits(dates_all, str(args.split_mode), TRAIN_DAYS, PREDICT_DAYS, EMBARGO_DAYS)
+    payload["stages"]["walk_forward"] = {
+        "n_folds": len(splits),
+        "folds_done": 0,
+        "split_mode": str(args.split_mode),
+        "feature_nan_gate": str(args.feature_nan_gate),
+        "feature_nan_excluded_rows_fold_sum": 0,
+        "train_lengths": sorted({int(len(tr)) for tr, _te in splits}),
+    }
+    print(
+        f"[stage1] 折数 = {len(splits)}（mode={args.split_mode}/train={TRAIN_DAYS}/embargo={EMBARGO_DAYS}/predict={PREDICT_DAYS}"
+        f"/nan_gate={args.feature_nan_gate}）",
+        flush=True,
+    )
 
     # ---------- 阶段 1b：PIT 缺口逐年披露（退市股 / 沪市历史 ST 缺口单列） ----------
     t0 = time.perf_counter()
@@ -901,7 +975,7 @@ def main() -> int:
     panel_oos = src.fetch_reindexed(symbols, oos_first, oos_last)
     st_oos = None if args.no_st_filter else build_st_series(panel_oos.index, root=root)
     ind_oos, _ = build_industry_series(
-        panel_oos.index, root=root, allow_bulk_fallback=not args.no_bulk_industry_fallback
+        panel_oos.index, root=root, allow_bulk_fallback=allow_current_industry_snapshot(args)
     )
     payload["stages"]["panel_oos"] = {
         "elapsed_sec": round(time.perf_counter() - t0, 3),
@@ -949,6 +1023,13 @@ def main() -> int:
             **kw,
         )
         res = eng.run()
+        if args.dump_series:
+            dump_dir = Path(args.dump_dir) if args.dump_dir else Path(str(out)).parent / (Path(str(out)).stem + "_series")
+            dump_dir.mkdir(parents=True, exist_ok=True)
+            res.nav.rename("nav").to_csv(dump_dir / f"{name}_nav.csv", index_label="date")
+            res.nav_gross.rename("nav_gross").to_csv(dump_dir / f"{name}_nav_gross.csv", index_label="date")
+            res.trades.to_csv(dump_dir / f"{name}_trades.csv", index=False)
+            payload["meta"]["series_dir"] = str(dump_dir)
         rep = performance_report(
             res.nav,
             nav_gross=res.nav_gross,

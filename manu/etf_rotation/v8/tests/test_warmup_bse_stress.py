@@ -14,6 +14,7 @@ import copy
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -27,6 +28,7 @@ from v8.features.chunked import compute_market_return  # noqa: E402
 from v8.features.factors import FACTORS, compute_factors, factor_names  # noqa: E402
 from v8.features.split import walk_forward_splits  # noqa: E402
 from v8.probes import run_phase3_strict_windowed as probe  # noqa: E402
+from v8.probes.run_phase3_ablation import sample_symbols  # noqa: E402
 
 SEED = 20261210
 FACTORS_60 = [n for n in factor_names() if FACTORS[n].window == 60]
@@ -47,6 +49,67 @@ def test_launcher_default_warmup_is_60():
     text = launcher.read_text(encoding="utf-8")
     assert "WARMUP_DAYS=${WARMUP_DAYS:-60}" in text
     assert "WARMUP_DAYS=${WARMUP_DAYS:-0}" not in text
+
+
+def test_current_industry_snapshot_is_opt_in_only():
+    """🔴 当前行业快照含前视成分：默认关；旧 `--no-bulk...` 仍能强制关闭。"""
+    assert probe.allow_current_industry_snapshot(SimpleNamespace()) is False
+    assert probe.allow_current_industry_snapshot(SimpleNamespace(allow_current_industry_snapshot=True)) is True
+    assert (
+        probe.allow_current_industry_snapshot(
+            SimpleNamespace(allow_current_industry_snapshot=True, no_bulk_industry_fallback=True)
+        )
+        is False
+    )
+    src = Path(probe.__file__).read_text(encoding="utf-8")
+    assert '"--allow-current-industry-snapshot"' in src
+
+
+def test_split_and_nan_gate_remain_pending_defaults():
+    """用户尚未拍板几何 / 门禁范围：能力已实现，但默认不得替用户选。"""
+    src = Path(probe.__file__).read_text(encoding="utf-8")
+    assert re.search(r'"--split-mode"[\s\S]{0,240}?default="walk_forward"', src)
+    assert re.search(r'"--feature-nan-gate"[\s\S]{0,320}?default="none"', src)
+
+
+def test_same_source_sample_excludes_bse_and_indices():
+    symbols = [
+        "SH600001", "SH600002", "SH600003", "SH600004",
+        "SZ300001", "SZ300002", "SH688001", "SH688002",
+        "BJ430001", "BJ430002", "SH000300", "SZ399300",
+    ]
+    inst = pd.DataFrame(
+        {
+            "symbol": symbols,
+            "start_date": pd.Timestamp("2020-01-01"),
+            "end_date": pd.Timestamp("2026-12-01"),
+        }
+    )
+    picked, counts = sample_symbols(
+        inst,
+        pd.Timestamp("2020-01-01"),
+        pd.Timestamp("2026-12-01"),
+        6,
+        20261210,
+        exclude_bse=True,
+        exclude_index_like=True,
+    )
+    assert len(picked) == 6
+    assert len(set(picked)) == 6
+    assert all(board_of(s) != "bse" for s in picked)
+    assert all(str(s).upper()[:5] not in ("SH000", "SZ399") for s in picked)
+    assert "bse" not in counts
+    assert sum(counts.values()) == 6
+    picked2, counts2 = sample_symbols(
+        inst,
+        pd.Timestamp("2020-01-01"),
+        pd.Timestamp("2026-12-01"),
+        6,
+        20261210,
+        exclude_bse=True,
+        exclude_index_like=True,
+    )
+    assert picked2 == picked and counts2 == counts
 
 
 def test_board_counts_exclude_index_like():

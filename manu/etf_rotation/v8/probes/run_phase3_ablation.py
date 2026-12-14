@@ -73,15 +73,41 @@ def _res() -> dict:
     }
 
 
-def sample_symbols(inst, start, end, n, seed):
+def sample_symbols(
+    inst,
+    start,
+    end,
+    n,
+    seed,
+    *,
+    exclude_bse: bool = False,
+    exclude_index_like: bool = False,
+    board_quota: dict[str, float] | None = None,
+):
+    """按板块配额确定性抽样。
+
+    `exclude_bse=True` 时先剔北交所并把剩余板块配额重新归一；
+    `exclude_index_like=True` 时先剔 `all.txt` 混入的指数。两者同时开即「与全量同口径」样本。
+    """
     inst = inst.copy()
     inst["symbol"] = inst["symbol"].astype(str)
     inst = inst[(inst["start_date"] <= end) & (inst["end_date"] >= start)]
+    if exclude_index_like:
+        inst = inst[~inst["symbol"].str.upper().str[:5].isin(["SH000", "SZ399"])]
+    if exclude_bse:
+        inst = inst[inst["symbol"].map(board_of) != "bse"]
+    quota = dict(board_quota or BOARD_QUOTA)
+    if exclude_bse:
+        quota.pop("bse", None)
+    total_share = float(sum(quota.values()))
+    if total_share <= 0:
+        raise ValueError("board_quota 有效份额必须为正")
+    quota = {k: float(v) / total_share for k, v in quota.items()}
     boards = inst["symbol"].map(board_of)
     rng = np.random.RandomState(seed)
     picked: list[str] = []
     counts: dict[str, int] = {}
-    for board, share in BOARD_QUOTA.items():
+    for board, share in quota.items():
         pool = sorted(inst.loc[boards == board, "symbol"].tolist())
         k = min(len(pool), int(round(n * share)))
         idx = rng.choice(len(pool), size=k, replace=False) if k else np.array([], dtype=int)
@@ -89,8 +115,9 @@ def sample_symbols(inst, start, end, n, seed):
         counts[board] = k
     if len(picked) < n:
         rest = sorted(set(inst["symbol"]) - set(picked))
-        picked += rest[: n - len(picked)]
-        counts["filler"] = min(n - len(picked), len(rest))
+        fill = rest[: n - len(picked)]
+        picked += fill
+        counts["filler"] = len(fill)
     return picked, counts
 
 

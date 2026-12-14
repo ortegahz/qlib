@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from v8.data.mock_source import MockSource  # noqa: E402
 from v8.data.poison import PoisonAfterDate  # noqa: E402
-from v8.features.factors import FACTORS, compute_factors  # noqa: E402
+from v8.features.factors import FACTORS, compute_factors, feature_nan_gate  # noqa: E402
 from v8.features.neutralize import (  # noqa: E402
     MissingNeutralizationData,
     NeutralizeDegradedWarning,
@@ -77,6 +77,28 @@ def test_factor_specs_are_documented():
         assert spec.formula and len(spec.formula) > 5, f"{name} 缺公式说明"
         assert spec.family
         assert isinstance(spec.cross_sectional, bool)
+
+
+def test_feature_nan_gate_modes():
+    frame = pd.DataFrame(
+        {
+            "vol_60": [np.nan, np.nan, 1.0],
+            "ivol_60": [np.nan, 2.0, 3.0],
+            "mom_20": [4.0, np.nan, 5.0],
+        }
+    )
+    keep, bad = feature_nan_gate(frame, "none")
+    assert keep.tolist() == [True, True, True] and not bad.any()
+    keep, bad = feature_nan_gate(frame, "all_60d")
+    assert keep.tolist() == [False, True, True] and bad.tolist() == [True, False, False]
+    keep, bad = feature_nan_gate(frame, "any")
+    assert keep.tolist() == [False, False, True] and bad.tolist() == [True, True, False]
+    keep, bad = feature_nan_gate(frame, "assert_only")
+    assert keep.tolist() == [True, True, True] and bad.tolist() == [True, False, False]
+    with pytest.raises(ValueError, match="未知 feature_nan_gate"):
+        feature_nan_gate(frame, "bad")
+    with pytest.raises(ValueError, match="不含任何 60 日因子列"):
+        feature_nan_gate(pd.DataFrame({"mom_20": [1.0]}), "all_60d")
 
 
 def test_only_one_cross_sectional_factor():
