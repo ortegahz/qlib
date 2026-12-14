@@ -5,6 +5,7 @@
 > 产物根：`<RESULTS_ROOT>/v8/`（`/mnt/data/siping/runs/etf_rotation_results/v8/`）——**仓库内零数据件**
 > 🔴 **2026-12-14 订正**：**全量严格口径跑批已跑完**——2026-12-11 **下午** pid=2014598（`start=2012-09-06` / **46 折** / `warmup_days=60` / 剔北交所）**46/46 折无报错、`deliverables.complete=true`**（详见 **§9.8**）。
 > 🔴 **但 v8 仍未开发完成**：该结果属**无 PIT 退市 / ST 过滤的基线口径**（退市股 599 只 PIT 覆盖 0、ST 未知 3,088 只，压力测试 p=0.05 即由正转负）；同日上午 pid=1941683 的 95 折跑批（第 9 折 fail-closed）**已作废**（过程留档见 §9.1~§9.7）。
+> 🔴 **2026-12-14 续（§11）**：**ST 历史重建（沪·北）深市 ground truth 校验已达标**（precision **0.9863** / recall **0.9866**，`pass=true`；v8 单测 **330 passed**），退市股 PIT 行业 / 股本兜底已落地，沪·北 3,075 只抓取进行中；严格 embargo / 折几何 / NaN 门禁能力已落地（**D1 / D2 仍待拍板**）⇒ **改口径后的全量重跑仍未做，v8 仍未开发完成**。
 > §1~§8 的数字仍是 **800 只子集的 Phase 1~3 口径**，§10 是 Milestone 0 的 800 只对照；本文件其余章节里的 `full_run=false` / `full_run_authorized=false` 均为**起跑前**口径。
 
 ---
@@ -22,6 +23,8 @@
 | 结论对参数敏感吗？ | ✅ **不敏感**：K×缓冲带 网格（K=20/25/30 × 缓冲 35/45/60）的费后年化只在 **23.16%~24.95%**（≈1.8pp）区间内摆动，**Exp-2 > Exp-1 > Exp-3 的排序不变**。见 `phase3_ablation.md` §9 |
 | 有没有偷看未来？ | ✅ **LEAK=0**：`test_leakage.py` 9 条（含「篡改 T+1 之后全部行情 ⇒ T 日特征与分数**逐字节一致**」＋「闸门非空转」），全仓 **184 passed** |
 | 全量跑批（Phase 4）？ | ⚠️ **12-11 下午 46 折已跑完、交付件齐全**（IC 0.1021 / ICIR 0.9736 / Exp-2 费后年化 33.19%），但属**无 PIT 退市·ST 的基线口径** ⇒ **v8 未完成**（§9.8） |
+| ST 历史重建（沪·北）？ | ⚠️ **深市 867 只校验已达标**（precision 0.9863 / recall 0.9866 / `pass=true`，§11.1）；**沪·北 3,075 只抓取进行中**，尚未 `consolidate` ⇒ ST 未知 3,088 只缺口**未闭环** |
+| 退市股 PIT？ | ⚠️ 行业兜底覆盖 **344/594**（未覆盖 250 ＝ 北交所 430xxx ＋ 2 指数）、股本 **342 只**；全区间覆盖率报告未跑（§11.2） |
 
 ## 1. 系统结构（`v8/`）
 
@@ -447,3 +450,55 @@ strict 中性化对**每一列因子**逐日做截面回归 `factor ~ 1 + 行业
 - 🔴 **`/tmp` 清理未决**：服务器侧 `/tmp/_find_freeze_server.txt` **已不存在**（无需删）；但服务器侧 `python3 manu/tools/sync_slim_memory.py --check` **exit 1**，原因是 `/tmp` 顶层另有 **16 个本项目件**（`dbg2.py, dbg_numpy.py, diag2.err, diag_v8_probe.err, diag_v8_probe.py, diag_v8_probe2.py, eq_check.py, gen_golden.py, neutralize_golden.json, probe_err.txt, probe_out.json, proto_numpy.log, proto_numpy.py, smoke_after.log, smoke_after2.log, smoke_before.log`）⇒ **未擅自删**（超出授权范围），等用户拍板。
 - ST 未知暴露的处置口径仍未决（800 只口径 **537 只 / 67.2%**；全量口径 **3,088 只**，见 §9.8.4）。
 - `ivol_60` 市场代理是否保留仍未决（§7 #3）；**其余口径已于 2026-12-14 拍板（§9.8.5）**。
+
+---
+
+## 11. 2026-12-14 续：ST 历史重建缺陷闭环 ＋ 退市股 PIT 兜底 ＋ 严格 embargo / 折几何 / NaN 门禁能力（🔴 v8 仍未开发完成）
+
+> 触发：用户问「v8 的开发工作是否完成」⇒ 只读复核判定 **仍为「部分完成」**（`rules.md §十四.199`）⇒ 本轮主攻 **ST 缺口**（未知 3,088 只）。
+> 代码：`1de85095`（严格 embargo / PIT 兜底 / ST PDF 重建 / 独立重算）＋ `bdfc7087`（ST 四类缺陷闭环）；两者均已 push（`ortegahz/manu_dev_v0`）。
+
+### 11.1 ST 历史重建（沪·北）—— 深市 ground truth 校验**已达标**
+
+| 阶段 | 结果 |
+|:--|:--|
+| 深市 867 只 risk raw 重抓（`--force`，关键词 `风险警示`/`退市整理期`/`退市风险`/`撤销` ＋ 旧制度 `特别处理`） | **13,002 行**（旧 6,752），1,012 s，0 error；旧 raw 备份 `external/raw/st_ann_bak_20261214/` |
+| `fetch-name --reparse-only`（PDF/HTML/JS 文本 → 证券简称变更事件） | **867/867 ok，events 2,157**（旧 2,233：垃圾 / 冲突名称事件被丢弃），pdf_fail 6，139 s |
+| `validate`（阈值 precision ≥ 0.97 / recall ≥ 0.95） | **precision 0.9863 / recall 0.9866 / F1 0.9865，`pass=true`**（TP 239,900 / FP 3,325 / FN 3,259 / TN 2,182,532） |
+| 修复前对照 | 仅标题状态机 0.8701 / 0.8255 → 加活跃上市区间 0.7422 / 0.9891 → 重解析后 0.9299 / 0.9871 → **本轮 0.9863 / 0.9866** |
+| v8 全量单测（服务器 `ql` env） | **330 passed**（322 ＋ 新增 8 条 ST 缺陷回归），10 warnings，27.19 s |
+
+**四类缺陷（逐只定位，均有单测）**：① 撤销措辞漏抓——000677 2016-03-24「关于公司撤销股票交易退市风险的公告」不含「风险警示」四字，旧关键词表整条漏抓（fp=2,453）⇒ 关键词补「退市风险」＋「撤销」兜底；② 「申请撤消…未获批准」被当成撤销（000025，fp=3,515＝全部交易日）；③ 被撤销对象里的动词被当成新实施（000981「撤销公司股票**实行**其他特别处理」）；④ 旧制度裸「特别处理」撤销只关 `delist`（000025 的 `other` 由 GST 名称事件开着）⇒ 撤销裸「特别处理」同时关 `delist` + `other`。
+
+**名称事件三道校验**：① 证券简称合法性（长度 2~10、禁括号/标点/百分号、禁业务描述词；实测垃圾样本 `生产和销售精对苯二甲酸（PTA）…` / `10%` / `有色金属冶炼和压延加工业`）；② **撤销一致性**（标题撤销 X 而抓到的简称仍带 X 档 ⇒ 抓到的是**旧简称** ⇒ 丢弃，交回标题状态机；000737 / 000703）；③ **生效日下限**（早于公告日 45 天的 dated 候选 ＝ 历史背景；000005 / 000981）。口径已升格 `rules.md §十四.200`。
+
+🔴 **沪·北 3,075 只（SH 2,468 ＋ BJ 607）抓取已起活**（pid 2415368，日志 `<RESULTS_ROOT>/v8/st_ann_fetch_non_sz_20261214.log`，`--workers 2 --sleep 0.3`）⇒ 之后仍需 `fetch-name` ＋ `consolidate` 产出 `st_status_pit_ann.csv` / `st_ann_manifest.json`；**在此之前 `load_st_pit` 遇 `st_ann_validation.json.pass != true` 一律 fail-closed**。
+
+### 11.2 退市股 PIT 兜底（项目外，仓库零数据）
+
+- **行业**：`industry_sw_classify_pit.csv`（swsresearch `StockClassifyUse_stock.xls`，input md5 `b886efeb894c56b0e57e0f9ea2af0151`）⇒ 主表 **594 只缺口覆盖 344**，**未覆盖 250**（北交所 430xxx ＋ 2 个指数）；策略＝只给主表完全没有的标的兜底，**不覆盖既有 PIT 记录**。
+- **股本**：`shares_em_delisted.csv`（东财「股本变动」，**可见日 = 变动日 + announce_lag_days**；lag 分布 0/5/15/120 天 = 2,196 / 673 / 5,504 / 447）⇒ **342 只 / 8,820 行**。
+- 🔴 **仍未闭环**：250 只北交所标的行业仍缺；全区间覆盖率报告（2012-09-06~2026-12-01）**未跑**（现只有 2026-11-02~12-01 smoke）。
+
+### 11.3 口径能力已落地但**未替用户拍板**
+
+| 能力 | 现状 | 默认 |
+|:--|:--|
+| 严格 embargo | `test_start = train_end + embargo + 1` ⇒ 隔离**完整 7 个交易日**（旧实现只隔离 6 天）；校验 `train_end + embargo < test_start` | **已生效** |
+| 折几何 | `make_splits()` 支持 `walk_forward` / `fixed_blocks` / `drop_previous_test` | 🔴 **仍 `walk_forward`**（D1 待拍板） |
+| 特征 NaN 门禁 | `feature_nan_gate()`：`none` / `all_60d` / `any` / `assert_only` | 🔴 **仍 `none`**（D2 待拍板） |
+| 当前行业快照兜底 | 含前视成分 ⇒ 改为显式 `--allow-current-industry-snapshot` 才启用 | **默认关** |
+| 独立重算 | `probes/verify_metrics.py`（不 import `v8.backtest.metrics`，独立实现）＋ 跑批 `--dump-series` 落 NAV / 逐笔 CSV | **未实跑**（12-11 基线无序列） |
+| 同源抽样 | `--same-source-sample`（先剔指数 ＋ 剔北交所） | **未实跑** |
+| 覆盖率报告 | `probes/external_coverage_report.py` | 仅 smoke |
+
+🔴 **口径后果**：严格 embargo 已改变 OOS 日期口径 ⇒ **§9.8 的 12-11 数字（OOS `2014-10-22~2026-09-17`、46 折、费后年化 31.52% / 33.19% / 31.17%）是旧 embargo 口径，不得当现役口径**；现役数字必须等改口径后的全量重跑。
+
+### 11.4 距「开发完成」仍差（复核结论）
+
+1. 沪·北 ST：`fetch`（进行中）→ `fetch-name` → `consolidate` → 全区间覆盖率报告；
+2. **D1 折几何 / D2 NaN 门禁 / `ivol_60` 市场代理**三项待用户拍板（§7 #3 仍未拍板）；
+3. 改口径后**全量重跑**（≈5.5 h，必须带 `--dump-series`）→ `verify_metrics.py` 独立重算 → `--same-source-sample` 800 只同源对照 → 全量单测；
+4. 服务器 `/tmp` 顶层 16 件未拍板（§10.6）。
+
+**本轮未做**：未改折几何 / NaN 门禁默认值（等拍板）、未起全量跑批、未删 `/tmp`、未改服务器代码（仅 rsync 本地已提交文件，md5 双侧一致）。

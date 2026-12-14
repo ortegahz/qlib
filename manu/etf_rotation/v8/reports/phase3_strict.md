@@ -381,3 +381,14 @@ cd /tmp/pycharm_project_3b68a403 && /home/huangzhe/anaconda3/envs/ql/bin/python 
 
 🔴 **2026-12-14 口径拍板（`rules.md §十四.199`）**：起点 **S=2012-09-06（T=100）**；embargo **严格 7 天**；**训练窗不许含上一折测试期（严格隔离）**；**标准化＝训练窗冻结参数（样本内）**；**`warmup_days=60` ＋ 特征 NaN 门禁写死进默认代码**。`ivol_60` 市场代理**仍未拍板**。
 🔴 **剩余项**：warmup 默认值与 NaN 门禁、训练窗隔离、6172 vs 6178 差 6 只、退市股 PIT / 沪·北 ST 缺口、同源对照、服务器单测复跑、夏普 / MDD / 换手独立重算 —— **全部落地并复验通过（改口径后必须重跑全量）之前，v8 一律记为「部分完成」**。
+
+---
+
+## 11. 2026-12-14 续：ST 缺口补齐进展 ＋ 严格 embargo 落地（🔴 全量重跑仍未做）
+
+- ✅ **ST 历史重建（沪·北）深市 ground truth 校验达标**：867 只 risk raw 重抓 **13,002 行**（旧 6,752）→ `fetch-name --reparse-only` **events 2,157** → `validate` **precision 0.9863 / recall 0.9866 / F1 0.9865，`pass=true`**（阈值 0.97 / 0.95；修复前 0.7422 / 0.9891）。四类缺陷与名称事件三道校验见 `v8_summary.md §11.1` 与 `rules.md §十四.200`。
+- 🔴 **沪·北 3,075 只（SH 2,468 ＋ BJ 607）抓取进行中**（pid 2415368）⇒ 还需 `fetch-name` ＋ `consolidate`；**在此之前 `load_st_pit` 对未通过校验的 ann 表 fail-closed**。
+- ✅ **退市股 PIT 兜底**：行业 `industry_sw_classify_pit.csv` 覆盖 **344/594**（未覆盖 250 ＝ 北交所 430xxx ＋ 2 指数）；股本 `shares_em_delisted.csv` **342 只 / 8,820 行**（可见日 = 变动日 + announce_lag_days）。
+- ✅ **严格 embargo 已落地**（`1de85095`）：`test_start = train_end + embargo + 1` ⇒ 隔离**完整 7 个交易日**（旧实现只隔离 6 天，违反「不取等号」）。
+- 🔴 **口径后果**：§10 的 12-11 数字（OOS `2014-10-22~2026-09-17`、46 折、费后年化 31.52% / 33.19% / 31.17%）是**旧 embargo 口径**，不得当现役口径；**改口径后的全量重跑（必须带 `--dump-series`）仍未做** ⇒ 独立重算（`probes/verify_metrics.py`）与同源对照（`--same-source-sample`）因此未做。
+- 🔴 **仍待用户拍板**：D1 折几何（`fixed_blocks` / `drop_previous_test` / 保持 `walk_forward`）、D2 特征 NaN 门禁（`all_60d` / `any` / `assert_only`）、`ivol_60` 市场代理。
