@@ -10861,3 +10861,14 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
 - **D1 折几何**：① --split-mode fixed_blocks ⇒ **6 折 / 378 个 OOS 日**（可跑）；② --split-mode drop_previous_test ⇒ **46 折 / 2,898 个 OOS 日**（可跑；训练行数确实收缩，fold 001 训练 16,675 行 vs walk_forward 19,003 行）；③ 现行 walk_forward 46 折 / 2,898 日（dumpcheck40 已跑通）。
 - **D2 特征 NaN 门禁**：① all_60d ⇒ 可跑（46 折 / 2,898 日）；② any ⇒ 可跑；③ 🔴 **assert_only 在真实面板上 fail-closed 抛错**（第 0 折入选行含 60 日因子全 NaN **534 行**）⇒ **该选项实测不可用作默认**（与 12-14 实测「两列 60 日因子全 NaN 占 7.34%」一致）。
 - ⇒ **拍板后可直接起全量重跑**（三条折几何 + 两种 NaN 门禁均已验证可跑；assert_only 已被实测排除）。**仍未拍板：D1 / D2 / ivol_60**。
+
+## 2026-12-14 续五 · ✅ 全区间 PIT 覆盖率报告（ST 已知率 49.97% → 99.79%）＋ 跑批 unknown_st 归零验证
+
+- ✅ **全区间覆盖率报告已跑完**（2012-09-06~2026-12-01，warmup 60，6,172 只，2,018 s；产物 <RESULTS_ROOT>/v8/external_coverage_2012.json）：
+  - **all_active（13,742,574 活跃单元格）**：行业 cninfo PIT **94.02%** ＋ 申万兜底 **4.59%**（缺 1.39%）；股本 PIT **98.67%**；**ST 已知率 99.79%**（记录口径 65.70% ＋ 重建覆盖名单 43.21%）；ST 标记 435,809 格（3.17%）。
+  - **ex_bse_active（13,469,219）**：行业覆盖 **99.93%**（缺 0.07%）；股本 **99.98%**；**ST 已知率 99.78%**。
+  - 末日 2026-12-01：5,573 只活跃标的中 **ST 已知 5,560 只、未知仅 13 只**（ex-BSE 5,216 → 未知 13）。
+  - 🔴 **对照 12-11 基线**：ST 覆盖 **49.97%（十五年不变）**、退市股 PIT 覆盖 **0%** ⇒ **两个最大缺口已闭环**。
+- ✅ **ST 覆盖名单口径生效**（commit 8259770d）：consolidate 增写 st_ann_coverage.csv（3,075 只，md5 96ee84534f379f2c835f26b8d971d738）；external.load_st_coverage() 与校验同一道 fail-closed 门禁；跑批 unknown_bare 排除覆盖名单内标的。
+  - **端到端验证**：40 只沪市样本重跑（--skip-backtest）⇒ **[stage1b] ST 状态未知标的 0 只**（旧口径为 40 只全未知）。
+- 🔴 **仍未完成（v8 仍为「部分完成」）**：① **D1 折几何 / D2 特征 NaN 门禁 / ivol_60 市场代理三项待用户拍板**（D1 三选项与 D2 的 all_60d/any 已冒烟可跑；assert_only 实测 fail-closed 排除）；② 改口径后**全量重跑未做**（≈5.5 h，必须带 --dump-series）→ 独立重算与 --same-source-sample 800 只同源对照待正式跑；③ 退市股行业仍有 250 只（北交所 430xxx ＋ 2 指数）无 PIT 来源；④ 服务器 /tmp 顶层 16 件未拍板。
