@@ -3199,3 +3199,9 @@ bash manu/etf_rotation/run_pipeline.sh --asof 2026-11-03
 - 🔴 **冲突取严**：拍板文档首选 walk_forward，但用户 12-14 已拍板「训练窗不许含上一折测试期」（§十四.199 ③）⇒ 取文档亦列为可选的 **drop_previous_test**；要改回 walk_forward 必须先显式撤销该条。
 - ✅ 默认值写死：--split-mode = **drop_previous_test**、--feature-nan-gate = **all_60d**（assert_only 实测 fail-closed 排除）、ivol_60 **保留**（不重算特征）；新增守卫单测含「第 k 折训练窗不含第 k−1 折测试日」硬断言。
 - 🔴 **披露边界**：drop_previous_test **只剔上一折**，更早折测试期仍在训练窗内（文档「零重叠」说法不准确）。
+
+## 2026-12-14 续八 · 🚀 拍板后全量重跑已起活（pid=2478529）
+
+- 闸门 3/3 放行 ⇒ **14:57:40 起活**；--dump-series ＋ feat_dir=features_full_2012_v2；产物 phase3_strict_full_2012_v2.json / .log / _gate.log。
+- 起跑口径：**46 折（mode=drop_previous_test / embargo=7 / nan_gate=all_60d）**；面板 21,694,580 行；可交易率 0.5777；**ST 未知 13 只**（12-11 为 3,088）。
+- 🔴 跑完必须做：verify_metrics.py 独立重算 ＋ --same-source-sample 800 只同源对照 ＋ 单测复跑 ⇒ 回填 memory 四层与两份报告。

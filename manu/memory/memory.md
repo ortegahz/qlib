@@ -10890,3 +10890,15 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
   - 新增守卫单测：默认值为拍板值 ＋ assert_only 不得作默认 ＋ **drop_previous_test 第 k 折训练窗不含第 k−1 折测试窗任何一天**（硬断言）。
 - 🔴 **必须披露的边界**：drop_previous_test **只剔上一折**测试期，**更早折（k−2…k−8）的测试期仍在训练窗内**（拍板文档里「与任何测试集物理零重叠」的说法**不准确**）；真正跨折零重叠只有 fixed_blocks（6 折 / 378 OOS 日，用户已排除）。
 - 📌 **口径后果**：全量重跑（46 折 / 2,898 OOS 日，训练窗 448 日）**必须与 12-11 基线分列**（承 §十四.198 第 2 条）；跑完必须做 verify_metrics.py 独立重算 ＋ --same-source-sample 800 只同源对照。
+
+## 2026-12-14 续八 · 🚀 拍板后全量重跑已起活（pid=2478529，mode=drop_previous_test / nan_gate=all_60d）
+
+- **起活**：闸门启动器 3/3 放行（load 5.16 / MemAvailable 70%，14:55:40 起）⇒ **14:57:40 放行**，**pid=2478529**；60 s 看门狗持续报存活（load 8~11 / MemAvailable 67~68%）。
+  - 命令行：run_phase3_strict_windowed.py --out phase3_strict_full_2012_v2.json --feat-dir features_full_2012_v2 --num-threads 4 --warmup-days 60 **--dump-series**
+  - 产物/日志：<RESULTS_ROOT>/v8/phase3_strict_full_2012_v2.json / .log / _gate.log / launch_full_2012_v2.out；序列目录 phase3_strict_full_2012_v2_series/
+- **实测起跑口径（与 12-11 基线分列）**：
+  - [stage1] 面板 **21,694,580 行**；可交易率 **0.5777**（12-11 为 0.5857）；北交所剔除 234,911 行；
+  - [stage1] **折数 = 46（mode=drop_previous_test / train=504 / embargo=7 / predict=63 / nan_gate=all_60d）**；
+  - [stage1b] **ST 状态未知标的 13 只**（12-11 为 **3,088 只**）。
+  - 🔴 **披露**：pit_coverage.sh_historical_st_gap 仍显示「沪市 ST 缺口 2,035 只」——那是**旧口径**（不在深市真值表里就算缺口），**不代表真实未知**；权威数字是 unknown_st.n_symbols = 13。
+- 🔴 **跑完必须做**（未做）：verify_metrics.py 独立重算（夏普 / MDD / 换手 / fee_drag）＋ --same-source-sample 800 只同源对照 ＋ 全量单测复跑 ⇒ 结果回填 memory 四层与两份报告。
