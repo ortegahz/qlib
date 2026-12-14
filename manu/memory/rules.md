@@ -7110,7 +7110,7 @@ ETF 轮动分析流水线（`manu/etf_rotation/daily/`）：**按需触发** →
 
 > 场景：2026-12-11 v8 **Milestone 0 解封**（已 commit `c41a3725`）落地后跑的 **800 只对照（实跑 799 只 / 46 折 / OOS 2014-10-22~2026-09-17）** ＋ **val200 小样本校验** ＋ **尾部惩罚压力测试**。本轮**只写文档**：未改任何代码口径、未重跑任何跑批或校验、未 commit / 未 push；数字全部取自产物 JSON 并已**逐字段只读复核一致**。
 
-1. **解封项必须「默认安全 ＋ 可披露」**：新增开关必须**默认不改变既有行为**（`--warmup-days` 默认 **0**），或默认开但**明示口径不变**（`--exclude-bse` 默认开，**市场收益代理口径不变**）；universe 层剔除必须带**原因码**（`bse_excluded`）＋ **披露计数**；产物必须固化 `meta.fetch_start` / `meta.params_convention`（含截距 K+1）与 `payload.pit_coverage` / `payload.stress` / `payload.deliverables`（`complete` ＋ `missing`）。**面板起点 ≠ 折起点**时必须显式处理 warmup（承接 `§十四.197` 第 5 条）。
+1. **解封项必须「默认安全 ＋ 可披露」**：新增开关必须**默认不改变既有行为**（`--warmup-days` 默认 **0**；🔴 **2026-12-14 用户拍板后改为默认 60**（`§十四.199` 第 2 条 ⑤）⇒ 本款「默认 0」自该日起废止），或默认开但**明示口径不变**（`--exclude-bse` 默认开，**市场收益代理口径不变**）；universe 层剔除必须带**原因码**（`bse_excluded`）＋ **披露计数**；产物必须固化 `meta.fetch_start` / `meta.params_convention`（含截距 K+1）与 `payload.pit_coverage` / `payload.stress` / `payload.deliverables`（`complete` ＋ `missing`）。**面板起点 ≠ 折起点**时必须显式处理 warmup（承接 `§十四.197` 第 5 条）。
 2. **口径变更后的数字必须与既有结果分列，禁止当同源 A/B**：本轮同时变了**四项**（新跨度 / warmup 修正 / 剔除北交所 / ST 未知暴露）⇒ 与既有 2021+ 口径结果**只能并列披露 ＋ 逐条写差异来源**，不许互相推翻、不许做同源 A/B 结论（承接受控 A/B 铁律）。
 3. **压力测试只允许在披露层叠加，基准 NAV / 指标一律不回写**：`压力 NAV = 基准费后 NAV × Π(1 − 惩罚)`；参数（`p` / `L` / `H`）与敏感性网格必须与结果同段落披露，且必须写明「**基准 NAV / 指标未改**」。
 4. **换手类指标必须写死分母并附披露原文**：`*_avg_nav`（分母＝**区间平均净值**）与 `annualized_two_sided` / `two_sided_ratio` / `one_way_annualized`（分母＝**初始资金**）**不可混用、不可互相顶替**；报告一律以 `*_avg_nav` 为准，并**逐字引用** `turnover_denominator_disclosure`。

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import copy
+import re
 import sys
 from pathlib import Path
 
@@ -32,6 +33,22 @@ FACTORS_60 = [n for n in factor_names() if FACTORS[n].window == 60]
 
 
 # ------------------------------------------------------------------ warmup
+def test_defaults_locked_by_user_20261214():
+    """🔴 2026-12-14 用户拍板（`rules.md §十四.199`）：默认起点 2012-09-06 ＋ 默认 warmup 60。"""
+    assert probe.DEFAULT_START == "2012-09-06"
+    src = Path(probe.__file__).read_text(encoding="utf-8")
+    m = re.search(r'"--warmup-days",\s*type=int,\s*default=(\d+)', src)
+    assert m is not None and int(m.group(1)) == 60, "`--warmup-days` 默认值必须是 60"
+
+
+def test_launcher_default_warmup_is_60():
+    """启动器缺省 WARMUP_DAYS 也必须是 60（不许只在探针里改）。"""
+    launcher = Path(probe.__file__).with_name("launch_full_when_idle.sh")
+    text = launcher.read_text(encoding="utf-8")
+    assert "WARMUP_DAYS=${WARMUP_DAYS:-60}" in text
+    assert "WARMUP_DAYS=${WARMUP_DAYS:-0}" not in text
+
+
 def test_resolve_fetch_start_walks_back_trading_days():
     cal = pd.DatetimeIndex(pd.bdate_range("2020-01-01", periods=10))
     start = cal[6]

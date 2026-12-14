@@ -73,7 +73,10 @@ from v8.probes.run_phase3_strict import _is_index_like, _perf_row  # noqa: E402
 
 DEFAULT_OUT = "/mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full.json"
 DEFAULT_FEAT_DIR = "/mnt/data/siping/datasets/manu/etf_rotation/datasets/v8/features_full"
-DEFAULT_START = "2000-01-04"
+#: 🔴 2026-12-14 用户拍板（`rules.md §十四.199` 第 2 条 ①）：全量严格口径起点 **S=2012-09-06**
+#: （逐日截面厚度体检 T=100 档 ⇒ 46 折 / OOS 2014-10-22~2026-09-17）⇒ 写成默认值。
+#: 旧默认 `2000-01-04`（95 折）在 2004-06-30~2011-08-23 有 **334 个 strict fail-closed 日** ⇒ 不可作默认。
+DEFAULT_START = "2012-09-06"
 DEFAULT_END = "2026-12-01"
 
 # =================================================================== Milestone 0（2026-12-11）
@@ -612,8 +615,9 @@ def main() -> int:
     ap.add_argument(
         "--warmup-days",
         type=int,
-        default=0,
-        help="面板从 start 之前 N 个**交易日**开始拉（折日历仍从 start 起）；0 = 现有行为",
+        default=60,
+        help="面板从 start 之前 N 个**交易日**开始拉（折日历仍从 start 起）；"
+        "🔴 2026-12-14 用户拍板默认 **60**（`rules.md §十四.199` 第 2 条 ⑤）；0 = 关闭 warmup 前缀",
     )
     _bse = ap.add_mutually_exclusive_group()
     _bse.add_argument(

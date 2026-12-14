@@ -14,7 +14,7 @@
 # 环境变量可覆盖：THREADS=4 LOAD_MAX=20 MEM_MIN_PCT=30 NEED=3 INTERVAL=60
 # 环境变量可覆盖（2026-12-11 Milestone 0 新增）：
 #   START / END         跑批区间（缺省 = 探针自己的默认值，不传）
-#   WARMUP_DAYS         面板从 START 之前 N 个交易日起拉（折日历仍从 START 起）；缺省 0 = 现有行为
+#   WARMUP_DAYS         面板从 START 之前 N 个交易日起拉（折日历仍从 START 起）；缺省 **60**（2026-12-14 用户拍板，`rules.md §十四.199`）
 #   FEAT_DIR            因子/标签分片目录（缺省 $DS/v8/features_full）
 #   EXTRA_ARGS          追加到探针命令行的额外参数（按空格分词，追加在最后）
 #   🔴 北交所剔除是探针**默认开**的（`--exclude-bse`）；本启动器**不**显式传该开关，
@@ -38,7 +38,7 @@ NEED=${NEED:-3}
 INTERVAL=${INTERVAL:-60}
 START=${START:-}
 END=${END:-}
-WARMUP_DAYS=${WARMUP_DAYS:-0}
+WARMUP_DAYS=${WARMUP_DAYS:-60}
 FEAT_DIR=${FEAT_DIR:-$DS/v8/features_full}
 EXTRA_ARGS=${EXTRA_ARGS:-}
 
