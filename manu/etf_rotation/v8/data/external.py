@@ -145,6 +145,27 @@ def load_st_pit(root: str | Path | None = None) -> pd.DataFrame:
     return df.dropna(subset=["start_date"]).reset_index(drop=True)
 
 
+def load_st_coverage(root: str | Path | None = None) -> set[str]:
+    """沪 / 北公告重建的**覆盖标的集合**（raw 抓取成功 ＝ 已覆盖；无 ST 事件 ＝ **已知非 ST**）。
+
+    🔴 为什么需要（2026-12-14 实测）：`st_status_pit_ann.csv` 只落**有 ST 事件**的标的（443 只）；
+    若把「表里没有」当成「ST 状态未知」，沪 / 北绝大多数**从未 ST** 的标的会被误判为未知
+    （12-11 口径 3,088 只）⇒ 压力测试 `w_unk` 虚高、覆盖率被低估。
+    覆盖名单与 `st_ann_validation.json` **同一道 fail-closed 门禁**（缺校验 / `pass != true` ⇒ 抛错）。
+    """
+    p = ext_root(root) / "st_ann_coverage.csv"
+    if not p.exists():
+        return set()
+    validation = ext_root(root) / "st_ann_validation.json"
+    if not validation.exists():
+        raise RuntimeError(f"ST 覆盖名单存在但缺少深市校验结果（fail-closed）：{validation}")
+    verdict = json.loads(validation.read_text(encoding="utf-8"))
+    if verdict.get("pass") is not True:
+        raise RuntimeError(f"ST 覆盖名单未通过深市 precision/recall 校验（fail-closed）：{validation}")
+    df = pd.read_csv(p, dtype={"symbol": str})
+    return {bare_code(s) for s in df["symbol"]}
+
+
 # ------------------------------------------------------------------ PIT 对齐
 def _asof_values(
     index: pd.MultiIndex,
@@ -284,6 +305,7 @@ def coverage_report(index: pd.MultiIndex, *, root: str | Path | None = None) -> 
     ann_path = ext_root(root) / "st_status_pit_ann.csv"
     validation_path = ext_root(root) / "st_ann_validation.json"
     validation = json.loads(validation_path.read_text(encoding="utf-8")) if validation_path.exists() else {}
+    ann_covered = load_st_coverage(root) if ann_path.exists() else set()
     bare = pd.Index([bare_code(s) for s in index.get_level_values("symbol")])
     n = max(1, len(index))
     return {
@@ -295,6 +317,8 @@ def coverage_report(index: pd.MultiIndex, *, root: str | Path | None = None) -> 
         "industry_missing_ratio": float((src == "missing").sum() / n),
         "shares_pit_ratio": float(shares.notna().sum() / n),
         "st_source_covered_ratio": float(bare.isin(st_symbols).sum() / n),
+        "st_ann_covered_ratio": float(bare.isin(ann_covered).sum() / n),
+        "st_known_ratio": float(bare.isin(st_symbols | ann_covered).sum() / n),
         "st_flagged_rows": int(st.sum()),
         "st_ann_enabled": bool(ann_path.exists() and validation.get("pass") is True),
         "st_ann_validation": {
@@ -304,7 +328,8 @@ def coverage_report(index: pd.MultiIndex, *, root: str | Path | None = None) -> 
             "pass": validation.get("pass"),
         },
         "st_source_note": (
-            "深市真值 + 已通过深市校验的巨潮公告重建表（沪 / 北）"
+            "深市真值 + 已通过深市校验的巨潮公告重建表（沪 / 北）；"
+            "st_known_ratio 把「重建覆盖名单内但无 ST 事件」计为**已知非 ST**（覆盖名单 = raw 抓取成功的全部沪 / 北标的）"
             if ann_path.exists() and validation.get("pass") is True
             else "仅深市 PIT（深交所简称变更 bulk）；沪市 / 北交所历史 ST 未施加"
         ),

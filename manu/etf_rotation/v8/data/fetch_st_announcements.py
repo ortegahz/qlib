@@ -49,6 +49,9 @@ INSTRUMENTS = DATASET_ROOT / "qlib" / "cn_data" / "instruments" / "all.txt"
 GT_ST = EXT_ROOT / "st_status_pit.csv"
 NAMES_CURRENT = EXT_ROOT / "names_current.csv"
 OUT_TABLE = EXT_ROOT / "st_status_pit_ann.csv"
+#: 🔴 覆盖名单（2026-12-14）：**raw 抓取成功的全部沪 / 北标的**。
+#: 表里没有 ≠ ST 未知 —— 覆盖名单内无 ST 事件 ＝ **已知非 ST**（`external.load_st_coverage`）。
+COVERAGE_CSV = EXT_ROOT / "st_ann_coverage.csv"
 VALIDATION_JSON = EXT_ROOT / "st_ann_validation.json"
 MANIFEST_JSON = EXT_ROOT / "st_ann_manifest.json"
 
@@ -596,6 +599,8 @@ def stage_consolidate(args) -> dict:
     rows, missing = _intervals_for(non_sz, calendar)
     df = pd.DataFrame(rows, columns=["symbol", "start_date", "end_date", "name", "is_st", "source"])
     df.to_csv(OUT_TABLE, index=False, encoding="utf-8")
+    covered = [c for c in non_sz if c not in set(missing)]
+    pd.DataFrame({"symbol": covered, "source": SOURCE}).to_csv(COVERAGE_CSV, index=False, encoding="utf-8")
     # 期末状态与当前快照交叉核对（只披露，不 fail-closed：快照本身是「今天是不是 ST」）
     chk = {"n_checked": 0, "n_mismatch": 0, "examples": []}
     if NAMES_CURRENT.exists():
@@ -618,6 +623,7 @@ def stage_consolidate(args) -> dict:
         "stage": "consolidate",
         "generated_at": time.strftime("%F %T"),
         "table": {"path": str(OUT_TABLE), "rows": int(len(df)), "n_symbols": int(df["symbol"].nunique()) if len(df) else 0, "md5": md5_file(OUT_TABLE), "source": SOURCE},
+        "coverage": {"path": str(COVERAGE_CSV), "n_symbols": int(len(covered)), "md5": md5_file(COVERAGE_CSV), "note": "raw 抓取成功即视为已覆盖；无 ST 事件 ＝ 已知非 ST"},
         "n_non_sz_symbols": len(non_sz),
         "n_missing_or_error_raw": len(missing),
         "n_with_name_events": sum(1 for c in non_sz if _load_name_events(c).get("events")),

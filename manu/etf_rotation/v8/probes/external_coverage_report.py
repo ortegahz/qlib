@@ -28,6 +28,7 @@ from v8.data.external import (  # noqa: E402
     build_st_series,
     coverage_report,
     ext_root,
+    load_st_coverage,
     load_st_pit,
 )
 from v8.data.provider import QlibSource  # noqa: E402
@@ -65,6 +66,8 @@ def _empty_counts() -> dict:
         "industry_missing": 0,
         "shares_pit": 0,
         "st_source_covered": 0,
+        "st_ann_covered": 0,
+        "st_known": 0,
         "st_flagged": 0,
     }
 
@@ -79,6 +82,8 @@ def _accumulate(dst: dict, rep: dict) -> None:
         ("industry_missing", "industry_missing_ratio"),
         ("shares_pit", "shares_pit_ratio"),
         ("st_source_covered", "st_source_covered_ratio"),
+        ("st_ann_covered", "st_ann_covered_ratio"),
+        ("st_known", "st_known_ratio"),
     ):
         dst[key] += int(round(float(rep[rep_key]) * n))
     dst["st_flagged"] += int(rep["st_flagged_rows"])
@@ -94,20 +99,25 @@ def _last_snapshot(index: pd.MultiIndex, root: Path) -> dict:
     shares = build_shares_series(index, root=root)
     st = build_st_series(index, root=root)
     st_symbols = set(load_st_pit(root)["symbol"].unique())
+    ann_covered = load_st_coverage(root)
     bare = pd.Index([bare_code(s) for s in index.get_level_values("symbol")])
     missing_ind = sorted(set(bare[src.to_numpy() == "missing"]))
     missing_shares = sorted(set(bare[shares.isna().to_numpy()]))
     st_uncovered = sorted(set(bare[~bare.isin(st_symbols)]))
+    st_unknown = sorted(set(bare[~bare.isin(st_symbols | ann_covered)]))
     return {
         "date": str(pd.Timestamp(index.get_level_values("date")[0]).date()) if len(index) else None,
         "n_active_symbols": int(len(index)),
         "industry_source_counts": {k: int((src == k).sum()) for k in ("cninfo_pit", "sw_classify_pit_fallback", "bulk_current_not_pit", "missing")},
         "shares_pit_covered": int(shares.notna().sum()),
         "st_source_covered": int(bare.isin(st_symbols).sum()),
+        "st_ann_covered": int(bare.isin(ann_covered).sum()),
+        "st_known": int(bare.isin(st_symbols | ann_covered).sum()),
         "st_flagged": int(st.sum()),
         "missing_industry_symbols": missing_ind,
         "missing_shares_symbols": missing_shares,
         "st_uncovered_symbols": st_uncovered,
+        "st_unknown_symbols": st_unknown,
     }
 
 

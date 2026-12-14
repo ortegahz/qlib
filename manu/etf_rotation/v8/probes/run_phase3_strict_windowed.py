@@ -50,6 +50,7 @@ from v8.data.external import (  # noqa: E402
     ext_root,
     load_industry_pit,
     load_shares_pit,
+    load_st_coverage,
     load_st_pit,
 )
 from v8.data.provider import DataSource, QlibSource  # noqa: E402
@@ -858,11 +859,11 @@ def main() -> int:
         root,
         tradable_by_year=tradable_rows_by_year(universe),
     )
-    unknown_bare = {
-        bare_code(s)
-        for s in symbols
-        if bare_code(s) not in set(load_st_pit(root)["symbol"].astype(str).unique())
-    }
+    st_symbols = set(load_st_pit(root)["symbol"].astype(str).unique())
+    # 🔴 2026-12-14：沪 / 北重建**覆盖名单**内无 ST 事件 ＝ 已知非 ST（不再算「未知」）
+    ann_covered = load_st_coverage(root)
+    unknown_bare = {bare_code(s) for s in symbols if bare_code(s) not in st_symbols and bare_code(s) not in ann_covered}
+    n_ann_covered = len({bare_code(s) for s in symbols} & ann_covered)
     print(
         f"[stage1b] PIT 缺口披露 {len(payload['pit_coverage']['years'])} 年 | "
         f"退市股 {payload['pit_coverage']['delisted']['n_symbols']} 只 | "
@@ -1002,7 +1003,8 @@ def main() -> int:
         },
         "unknown_st": {
             "n_symbols": int(len(unknown_bare)),
-            "note": "标的未出现在 st_status_pit.csv ⇒ ST 状态未知（沪市 / 北交所为主）",
+            "n_covered_by_ann_reconstruction": int(n_ann_covered),
+            "note": "标的既不在 st_status_pit.csv（深市真值）也不在沪/北重建覆盖名单 ⇒ ST 状态未知；覆盖名单内无 ST 事件 ＝ 已知非 ST",
         },
         "per_experiment": {},
         "disclosure": "只做**披露性**压力测试：基准回测的 NAV / 指标未做任何改动",

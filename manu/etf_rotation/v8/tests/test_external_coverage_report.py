@@ -38,6 +38,8 @@ def test_accumulate_and_ratios_round_trip():
             "industry_missing_ratio": 0.25,
             "shares_pit_ratio": 0.75,
             "st_source_covered_ratio": 0.5,
+            "st_ann_covered_ratio": 0.25,
+            "st_known_ratio": 0.75,
             "st_flagged_rows": 1,
         },
     )
@@ -46,6 +48,9 @@ def test_accumulate_and_ratios_round_trip():
     assert counts["industry_sw_fallback"] == 1
     assert counts["shares_pit"] == 3
     assert counts["st_flagged"] == 1
+    assert counts["st_ann_covered"] == 1
+    assert counts["st_known"] == 3
     ratios = _ratios(counts)
     assert ratios["industry_sw_fallback_ratio"] == 0.25
     assert ratios["shares_pit_ratio"] == 0.75
+    assert ratios["st_known_ratio"] == 0.75
