@@ -191,6 +191,22 @@ def apply_bse_exclusion(universe: pd.DataFrame) -> dict:
     }
 
 
+def drop_index_like(symbols) -> tuple[list[str], int]:
+    """剔除 cn_data `instruments/all.txt` 里混进的**指数**代码（SH000300 / SZ399300 / SH000852…）。
+
+    🔴 2026-12-14（`rules.md §十四.199` 第 1 条 ⑤）：`board_counts` 必须在剔除**之后**统计
+    ⇒ `sum(board_counts.values()) == n_symbols`。旧口径先统计后剔除 ⇒ 6,178 vs 6,172 **差 6 只**
+    （实测差的就是这 6 个指数：SH000300 / SH000852 / SH000905 / SH000906 / SH000985 / SZ399300）。
+    """
+    out = [s for s in symbols if not _is_index_like(s)]
+    return out, len(symbols) - len(out)
+
+
+def board_counts_of(symbols) -> dict[str, int]:
+    """板块计数（main / chinext / star / bse）—— 只数**已剔除指数**的标的。"""
+    return {b: sum(1 for s in symbols if board_of(s) == b) for b in ("main", "chinext", "star", "bse")}
+
+
 def build_stage1_universe(
     src: DataSource,
     panel: pd.DataFrame,
@@ -662,13 +678,13 @@ def main() -> int:
             for ln in Path(args.symbols_file).read_text(encoding="utf-8").splitlines()
             if ln.strip()
         ]
-        board_counts = {b: sum(1 for s in symbols if board_of(s) == b) for b in ("main", "chinext", "star", "bse")}
     elif int(args.n_stocks) > 0:
-        symbols, board_counts = sample_symbols(inst, start, end, int(args.n_stocks), args.seed)
+        symbols, _ = sample_symbols(inst, start, end, int(args.n_stocks), args.seed)
     else:
         symbols = sorted({str(s) for s in inst["symbol"].astype(str)})
-        board_counts = {b: sum(1 for s in symbols if board_of(s) == b) for b in ("main", "chinext", "star", "bse")}
-    symbols = [s for s in symbols if not _is_index_like(s)]
+    # 🔴 先剔指数、再统计板块 ⇒ sum(board_counts) == n_symbols（2026-12-14 修「差 6 只」）
+    symbols, n_index_like = drop_index_like(symbols)
+    board_counts = board_counts_of(symbols)
     print(
         f"[windowed] provider={src.provider_uri} | {start.date()}~{end.date()} | 标的 {len(symbols)} 只 {board_counts}"
         f" | threads={args.num_threads} | feat_dir={args.feat_dir}"
@@ -690,6 +706,7 @@ def main() -> int:
             "params_convention": PARAMS_CONVENTION,
             "n_symbols": len(symbols),
             "board_counts": board_counts,
+            "n_index_like_excluded": int(n_index_like),
             "seed": args.seed,
             "h_days": int(args.h),
             "top_k": TOP_K,

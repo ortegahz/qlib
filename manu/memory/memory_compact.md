@@ -3152,3 +3152,11 @@ bash manu/etf_rotation/run_pipeline.sh --asof 2026-11-03
 - **已登记 / 报告**：`manu/docs/VERSIONS.md` 补 v8 行（**研究分支 · 部分完成**）；`v8/reports/v8_summary.md §9.8` ＋ `phase3_strict.md §10`。
 - **git / 同步**：`f2c561e9` ＝ `ortegahz/manu_dev_v0` 远端 tip（`git ls-remote` 实测 ⇒ **push 已核实**）；服务器 memory 停在 12-10、v8 报告停在 12-11 11:09、服务器 HEAD `b5d63113`（本地祖先）且 v8 在服务器 **untracked**。**本轮同步结果**：已按铁律三同步 `manu/` 全目录（`bash manu/tools/sync_to_server.sh`：rsync ＋ md5 双侧比对，**838 个文件两侧 md5 完全一致**）；服务器仓库 `manu_dev_v0` 由 `b5d63113` 快进到本 commit（`git fetch ortegahz` ＋ `git reset --mixed`，**工作区文件不动**）⇒ **v8 在服务器由 untracked 变为 tracked**。
 - **未验证**：v8 单测本轮未跑（本地缺依赖）；夏普 / MDD / 换手 / fee_drag 未独立重算（主会话已逐字段复核 IC / ICIR / 胜率 / 三组费后年化 / 压力测试 / PIT 覆盖 / `deliverables`）；服务器侧 `sync_slim_memory.py --check` 未跑。
+
+## 2026-12-14 续 · ✅ v8 拍板落地 ＋「差 6 只」修复 ＋ 🔴 两项待拍板 ＋ 数据缺口实测
+
+- ✅ **已落地**（commit `25bd54de` 已 push；服务器同步 + `reset --mixed`）：默认起点 **`2012-09-06`**、`--warmup-days` 默认 **60**、启动器 `WARMUP_DAYS` 缺省 **60**；服务器单测 **224 passed**。
+- ✅ **「6172 vs 6178 差 6 只」已定位并修**：差的是 all.txt 里混进的 **6 个指数**（SH000300 / SH000852 / SH000905 / SH000906 / SH000985 / SZ399300）⇒ `board_counts` 改为**先剔指数再统计**（`drop_index_like` / `board_counts_of` ＋ `meta.n_index_like_excluded`）⇒ `sum == n_symbols`。
+- 🔴 **待拍板（阻断重跑）**：① 训练窗严格隔离的折几何（严格互斥＝固定分块：T=504 ⇒ **6 折 / 378 OOS 日** vs 现 46 折 / 2,898 日；T=252 ⇒ 10 折 / 630 日；「只剔上一折」⇒ 46 折但训练窗缩到 448 日且仍含更早折测试期；现状＝无时间泄漏的 walk-forward）；② NaN 门禁范围（全 NaN **7.34%** / 任一 NaN **14.4%** / 只做 warmup 断言）。
+- 🔴 **数据缺口实测**：PIT 行业·股本缺 **594 只** ＝ 592 退市股（BJ 250 / SH 150 / SZ 192）＋ 2 指数；ST PIT 覆盖 SZ 3,084/3,098、**SH 4/2,473、BJ 0/607**。补法：沪·北 ST 用巨潮公告标题重建（**跨度 > 3 年返回 0 行 ⇒ 分窗**）＋ 深市 ground truth 验精确率 / 召回率；申万批量文件当前不可用（证书链不全 + HTTP 508）。
+- **本轮未做**：未改折几何、未加 NaN 门禁、未起跑批、ST / 退市股 PIT 补数未开工。

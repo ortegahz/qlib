@@ -49,6 +49,17 @@ def test_launcher_default_warmup_is_60():
     assert "WARMUP_DAYS=${WARMUP_DAYS:-0}" not in text
 
 
+def test_board_counts_exclude_index_like():
+    """🔴 2026-12-14：`board_counts` 只数已剔除指数的标的 ⇒ sum == n_symbols（修「差 6 只」）。"""
+    raw = ["SH600000", "SZ000001", "SZ300750", "SH688981", "BJ430017", "SH000300", "SH000852", "SH000905", "SH000906", "SH000985", "SZ399300"]
+    kept, n_idx = probe.drop_index_like(raw)
+    assert n_idx == 6
+    assert kept == ["SH600000", "SZ000001", "SZ300750", "SH688981", "BJ430017"]
+    counts = probe.board_counts_of(kept)
+    assert counts == {"main": 2, "chinext": 1, "star": 1, "bse": 1}
+    assert sum(counts.values()) == len(kept)
+
+
 def test_resolve_fetch_start_walks_back_trading_days():
     cal = pd.DatetimeIndex(pd.bdate_range("2020-01-01", periods=10))
     start = cal[6]
