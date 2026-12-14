@@ -10854,3 +10854,10 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
 - ✅ **独立重算工具链预演通过**（**不替代正式全量重跑**）：40 只样本 × 46 折窗口化跑批（--dump-series，404.8 s）落 9 个 CSV（3 组 × nav / nav_gross / trades）→ probes/verify_metrics.py **69 项检查 0 失败、pass=true**（产物 phase3_dumpcheck40.json / phase3_dumpcheck40_series/）。
 - 🔴 **仍未完成**：① 全区间覆盖率报告（2012-09-06~2026-12-01）**在跑**（external_coverage_2012.json，256/3,515 日）；② **D1 折几何 / D2 特征 NaN 门禁 / ivol_60 市场代理三项待用户拍板**；③ 改口径后**全量重跑未做**（必须带 --dump-series）→ 独立重算与 --same-source-sample 800 只同源对照仍待正式跑；④ 退市股行业 250 只（北交所 430xxx ＋ 2 指数）仍缺；⑤ 服务器 /tmp 顶层 16 件未拍板。
 - **git / 同步**：本地 HEAD 0b8bcd51 ＝ 远端 tip；服务器 git reset --mixed 到同 commit（**服务器直连 GitHub 失败，改用 bundle 推送**），st_announcements.py / test_st_announcements.py md5 双侧一致（7add4b20… / d3a008ca…）；v8 单测 **333 passed**。
+
+## 2026-12-14 续四 · 📋 D1 / D2 待拍板项的**可跑性冒烟**（40 只样本 × 全区间，--skip-backtest）
+
+- 目的：**不替用户拍板**，只把「拍板后能不能直接跑」验掉。产物 <RESULTS_ROOT>/v8/smoke_split_*.json / smoke_nan_*.json，日志 option_smokes.log。
+- **D1 折几何**：① --split-mode fixed_blocks ⇒ **6 折 / 378 个 OOS 日**（可跑）；② --split-mode drop_previous_test ⇒ **46 折 / 2,898 个 OOS 日**（可跑；训练行数确实收缩，fold 001 训练 16,675 行 vs walk_forward 19,003 行）；③ 现行 walk_forward 46 折 / 2,898 日（dumpcheck40 已跑通）。
+- **D2 特征 NaN 门禁**：① all_60d ⇒ 可跑（46 折 / 2,898 日）；② any ⇒ 可跑；③ 🔴 **assert_only 在真实面板上 fail-closed 抛错**（第 0 折入选行含 60 日因子全 NaN **534 行**）⇒ **该选项实测不可用作默认**（与 12-14 实测「两列 60 日因子全 NaN 占 7.34%」一致）。
+- ⇒ **拍板后可直接起全量重跑**（三条折几何 + 两种 NaN 门禁均已验证可跑；assert_only 已被实测排除）。**仍未拍板：D1 / D2 / ivol_60**。

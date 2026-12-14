@@ -3176,3 +3176,9 @@ bash manu/etf_rotation/run_pipeline.sh --asof 2026-11-03
 - ✅ **ST 缺口闭环**：load_st_pit() 合并 ann 表（深市真值优先）⇒ 原「ST 未知 3,088 只」缺口已补。
 - ✅ **独立重算工具链预演**：40 只 × 46 折 --dump-series（404.8 s）→ verify_metrics.py **69 项 0 失败 pass=true**（**不替代正式全量重跑**）。
 - 🔴 **仍未完成**：全区间覆盖率报告在跑；**D1 / D2 / ivol_60 待拍板**；改口径后全量重跑（带 --dump-series）＋ 同源对照未做；退市股行业 250 只仍缺；/tmp 16 件未拍板。
+
+## 2026-12-14 续四 · 📋 D1 / D2 可跑性冒烟（40 只样本）
+
+- **D1**：fixed_blocks ⇒ **6 折 / 378 OOS 日**（可跑）；drop_previous_test ⇒ **46 折 / 2,898 日**（可跑，训练窗收缩）；walk_forward 现行可跑。
+- **D2**：all_60d / any ⇒ 可跑；🔴 **assert_only 实测 fail-closed 抛错**（第 0 折 534 行 60 日因子全 NaN）⇒ **不可作默认**。
+- ⇒ 拍板后可直接起全量重跑；**D1 / D2 / ivol_60 仍未拍板**。

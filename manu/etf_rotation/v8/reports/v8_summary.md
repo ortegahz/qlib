@@ -519,3 +519,16 @@ strict 中性化对**每一列因子**逐日做截面回归 `factor ~ 1 + 行业
 ⇒ **load_st_pit() 已合并 ann 表（深市真值优先），fail-closed 门禁仍生效**；**原「ST 未知 3,088 只」缺口已补**（§10.4 压力测试 w_unk 的主要来源消除）。
 
 **独立重算工具链预演**（不替代正式全量重跑）：40 只 × 46 折 --dump-series（404.8 s）落 9 个 CSV → probes/verify_metrics.py **69 项检查 0 失败、pass=true**。
+
+### 11.6 D1 / D2 待拍板项的可跑性冒烟（2026-12-14，**不替用户拍板**）
+
+| 选项 | 实测（40 只样本 × 全区间，--skip-backtest） | 可跑？ |
+|:--|:--|:--|
+| --split-mode fixed_blocks | **6 折 / 378 个 OOS 日** | ✅ |
+| --split-mode drop_previous_test | **46 折 / 2,898 个 OOS 日**；训练窗收缩（fold 001 训练 16,675 行 vs walk_forward 19,003 行） | ✅ |
+| --split-mode walk_forward（现行默认） | 46 折 / 2,898 日（dumpcheck40 已跑通，含回测 ＋ --dump-series ＋ verify_metrics pass） | ✅ |
+| --feature-nan-gate all_60d | 46 折 / 2,898 日 | ✅ |
+| --feature-nan-gate any | 46 折 / 2,898 日 | ✅ |
+| --feature-nan-gate assert_only | 🔴 **fail-closed 抛错**：第 0 折入选行含 60 日因子全 NaN：534 行 | ❌ **实测不可作默认** |
+
+⇒ **拍板后可直接起全量重跑**；**D1 / D2 / ivol_60 仍待用户拍板**（产物 smoke_split_*.json / smoke_nan_*.json，日志 option_smokes.log）。
