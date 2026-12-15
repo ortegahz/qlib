@@ -10894,8 +10894,8 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
 ## 2026-12-14 续八 · 🚀 拍板后全量重跑已起活（pid=2478529，mode=drop_previous_test / nan_gate=all_60d）
 
 - **起活**：闸门启动器 3/3 放行（load 5.16 / MemAvailable 70%，14:55:40 起）⇒ **14:57:40 放行**，**pid=2478529**；60 s 看门狗持续报存活（load 8~11 / MemAvailable 67~68%）。
-  - 命令行：run_phase3_strict_windowed.py --out phase3_strict_full_2012_v2.json --feat-dir features_full_2012_v2 --num-threads 4 --warmup-days 60 **--dump-series**
-  - 产物/日志：<RESULTS_ROOT>/v8/phase3_strict_full_2012_v2.json / .log / _gate.log / launch_full_2012_v2.out；序列目录 phase3_strict_full_2012_v2_series/
+  - 命令行：run_phase3_strict_windowed.py --out phase3_strict_full_2012_v8.1.json --feat-dir features_full_2012_v8.1 --num-threads 4 --warmup-days 60 **--dump-series**
+  - 产物/日志：<RESULTS_ROOT>/v8/phase3_strict_full_2012_v8.1.json / .log / _gate.log / launch_full_2012_v8.1.out；序列目录 phase3_strict_full_2012_v8.1_series/
 - **实测起跑口径（与 12-11 基线分列）**：
   - [stage1] 面板 **21,694,580 行**；可交易率 **0.5777**（12-11 为 0.5857）；北交所剔除 234,911 行；
   - [stage1] **折数 = 46（mode=drop_previous_test / train=504 / embargo=7 / predict=63 / nan_gate=all_60d）**；
@@ -10905,7 +10905,7 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
 
 ## 2026-12-14 续九 · ✅ 拍板口径全量重跑跑完（现役口径）＋ 独立重算 ＋ 800 只同源对照 ＋ 单测全绿
 
-- **全量重跑（现役口径）**：pid=2478529，**16,715.149 s（4.64 h）**，**46/46 折**、OOS **2,898 日**、deliverables.complete=true / missing=[]；产物 <RESULTS_ROOT>/v8/phase3_strict_full_2012_v2.json（56,351 B），序列 phase3_strict_full_2012_v2_series/（9 个 CSV）。
+- **全量重跑（现役口径）**：pid=2478529，**16,715.149 s（4.64 h）**，**46/46 折**、OOS **2,898 日**、deliverables.complete=true / missing=[]；产物 <RESULTS_ROOT>/v8/phase3_strict_full_2012_v8.1.json（56,351 B），序列 phase3_strict_full_2012_v8.1_series/（9 个 CSV）。
   - 口径：start 2012-09-06 / end 2026-12-01 / fetch_start 2012-06-13 / warmup 60 / 剔北交所 / **split_mode=drop_previous_test** / **feature_nan_gate=all_60d** / train 504 · predict 63 · embargo 7 / threads 4 / st_filter=true / n_symbols 6,172。
   - **信号**：IC **0.0999** / IC std 0.1064 / ICIR **0.9394**（年化 14.91）/ 胜率 **83.95%** / n_days 2,898。
   - **绩效（费后 / 费前）**：Exp-1 **26.07%**（30.26%）/ 夏普 0.9073 / MDD −48.29% / 卡玛 0.5399 / 期末 NAV 14.35M / 换手 79.86；Exp-2 **27.50%**（31.30%）/ 0.9422 / −49.45% / 0.5562 / 16.35M / 72.22 / fee_drag **29.95%**；Exp-3 **25.81%**（30.00%）/ 0.9020 / −48.13% / 0.5362 / 14.02M / 79.29（换手均为 *_avg_nav 口径）。
@@ -10918,7 +10918,7 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
 
 ## 2026-12-15 · v8 产物披露缺陷修复（代码 ＋ 单测 340 ＋ 全量函数级重算；**产物未重跑**）
 
-- **缺陷**（承 12-14 登记，`rules.md §十四.202` 第 2 条）：`phase3_strict_full_2012_v2.json` 的 `pit_coverage` 三处披露字段与实际生效数据源不一致（st_source_note 文案陈旧 / 退市股行业覆盖率只算主表 / ST 缺口把「已知非 ST」算成缺口）。
+- **缺陷**（承 12-14 登记，`rules.md §十四.202` 第 2 条）：`phase3_strict_full_2012_v8.1.json` 的 `pit_coverage` 三处披露字段与实际生效数据源不一致（st_source_note 文案陈旧 / 退市股行业覆盖率只算主表 / ST 缺口把「已知非 ST」算成缺口）。
 - ✅ **代码已修**（`manu/etf_rotation/v8/probes/run_phase3_strict_windowed.py::pit_coverage_report`）：① 退市股行业覆盖率计入申万 PIT 兜底（`load_industry_sw_fallback`，只给主表完全没有的标的，与 `build_industry_series` 同口径）；② ST 缺口排除沪 / 北覆盖名单（`load_st_coverage`，与跑批 `unknown_bare` 同口径）；③ `st_source_note` 随 ann 表动态切换 ＋ `definitions` 补 `st_gap`。
 - ✅ **单测**：新增 `test_pit_coverage_counts_sw_fallback_and_ann_coverage` ⇒ `pytest manu/etf_rotation/v8/tests -q` = **340 passed**（12-14 为 339；服务器 `ql` env 21 s，10 warnings）。
 - ✅ **全量函数级重算**（新脚本 `manu/etf_rotation/v8/probes/verify_pit_coverage_fix.py`；产物 `<RESULTS_ROOT>/v8/phase3_pit_coverage_recomputed_20261215.json`）：与 `main()` 逐字同源输入直接重算 `pit_coverage_report`，**同源检查 100/100 通过**（6,172 只 / 板块计数 / 剔指数 6 / fetch_start 2012-06-13 / 日期轴 2012-09-06~2026-12-01 / 逐年 n_days·n_rows·shares_pit_ratio·st_pit_ratio 与产物逐位一致）。
@@ -10926,5 +10926,5 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
   - 逐年行业 PIT 覆盖率 **+4.92~5.57 pp**（2012 36.22% → 41.14%；2026 89.45% → **95.03%**）。
   - 沪市 ST 缺口 **2,035 → 0**；ST 缺口合计 **2,645 → 13**（＝跑批 `unknown_st.n_symbols=13`，脚本内逐项校验通过）。
   - ✅ **800 只同源对照产物同样重算**（`phase3_pit_coverage_recomputed_800_20261215.json`；脚本走 `main()` 的同一条 `sample_symbols` 抽样路径 ⇒ 同源检查 **101/101**，含 `sample_board_counts` 逐位一致）：退市股行业覆盖率 **0.00% → 100.00%**（40 只）；沪市 ST 缺口 **363 → 0**、合计 **365 → 2**（＝跑批 `unknown_st=2`）。⇒ **两份已交付产物都有权威替代口径**。
-- 🔴 **产物未重跑**：已交付产物 `phase3_strict_full_2012_v2.json`（及 800 只对照产物）**仍是修复前披露值**，本轮**未修改任何已交付产物**；按 `rules.md §十四.202` 第 2 条 **未重跑前不得声称产物已一致** ⇒ 引用披露字段一律以 `phase3_pit_coverage_recomputed_20261215.json` 为权威替代口径。修复只动披露函数，**训练 / 预测 / 回测 / 指标数字不受影响**。
-- **复现**（服务器 `ql` env，线程 ≤4）：`cd /tmp/pycharm_project_3b68a403 && OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 /home/huangzhe/anaconda3/envs/ql/bin/python manu/etf_rotation/v8/probes/verify_pit_coverage_fix.py --artifact /mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full_2012_v2.json --out /mnt/data/siping/runs/etf_rotation_results/v8/phase3_pit_coverage_recomputed_20261215.json`（0.7 s，exit 0）；单测 `python -m pytest manu/etf_rotation/v8/tests -q`。
+- 🔴 **产物未重跑**：已交付产物 `phase3_strict_full_2012_v8.1.json`（及 800 只对照产物）**仍是修复前披露值**，本轮**未修改任何已交付产物**；按 `rules.md §十四.202` 第 2 条 **未重跑前不得声称产物已一致** ⇒ 引用披露字段一律以 `phase3_pit_coverage_recomputed_20261215.json` 为权威替代口径。修复只动披露函数，**训练 / 预测 / 回测 / 指标数字不受影响**。
+- **复现**（服务器 `ql` env，线程 ≤4）：`cd /tmp/pycharm_project_3b68a403 && OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 /home/huangzhe/anaconda3/envs/ql/bin/python manu/etf_rotation/v8/probes/verify_pit_coverage_fix.py --artifact /mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full_2012_v8.1.json --out /mnt/data/siping/runs/etf_rotation_results/v8/phase3_pit_coverage_recomputed_20261215.json`（0.7 s，exit 0）；单测 `python -m pytest manu/etf_rotation/v8/tests -q`。

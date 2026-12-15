@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`pit_coverage` 披露缺陷（2026-12-15 修）的**全量函数级重算** —— 不重跑全量、不改已交付产物。
 
-为什么需要：12-14 拍板口径全量重跑的产物 `phase3_strict_full_2012_v2.json` 里，`pit_coverage` 块是
+为什么需要：12-14 拍板口径全量重跑的产物 `phase3_strict_full_2012_v8.1.json` 里，`pit_coverage` 块是
 **修复前**口径（只登记、未改代码）：
   ① `delisted.industry_pit_symbol_ratio` 只统计主表（实测 1.17%），未计申万 PIT 兜底；
   ② ST 缺口把「不在 ST 表里」一律算缺口（沪 2,035 只 / 合计 2,645 只），与跑批 `unknown_st=13` 自相矛盾；
@@ -21,7 +21,7 @@
     cd /tmp/pycharm_project_3b68a403 && \
       /home/huangzhe/anaconda3/envs/ql/bin/python \
         manu/etf_rotation/v8/probes/verify_pit_coverage_fix.py \
-        --artifact /mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full_2012_v2.json \
+        --artifact /mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full_2012_v8.1.json \
         --out /mnt/data/siping/runs/etf_rotation_results/v8/phase3_pit_coverage_recomputed_20261215.json
 """
 

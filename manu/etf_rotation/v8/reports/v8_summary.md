@@ -566,7 +566,7 @@ strict 中性化对**每一列因子**逐日做截面回归 `factor ~ 1 + 行业
 | Exp-2 费后年化 / 夏普 / MDD / 期末 NAV | **27.50% / 0.9422 / −49.45% / 16.35M** | 33.19% / 1.0865 / −50.06% / 27.01M |
 | 压力测试 p=0.05 对 Exp-1 的影响 | **几乎无影响**（w_unk≈0.0025） | 31.52% → 9.31%（由正转负） |
 
-- **跑批事实**：pid=2478529，**16,715.149 s（4.64 h）**，**46/46 折**、OOS **2,898 日**、deliverables.complete=true / missing=[]；产物 phase3_strict_full_2012_v2.json（56,351 B）＋ 序列 phase3_strict_full_2012_v2_series/（9 个 CSV）。
+- **跑批事实**：pid=2478529，**16,715.149 s（4.64 h）**，**46/46 折**、OOS **2,898 日**、deliverables.complete=true / missing=[]；产物 phase3_strict_full_2012_v8.1.json（56,351 B）＋ 序列 phase3_strict_full_2012_v8.1_series/（9 个 CSV）。
   - meta（逐字段复核）：start 2012-09-06 / end 2026-12-01 / fetch_start 2012-06-13 / warmup 60 / n_symbols 6,172 / **split_mode=drop_previous_test** / **feature_nan_gate=all_60d** / train 504 · predict 63 · embargo 7 / threads 4 / st_filter=true。
   - **费后绩效**：Exp-1 **26.07%** / 夏普 0.9073 / MDD −48.29% / 卡玛 0.5399 / NAV 14.35M / 换手 79.86 / fee_drag 32.95%；Exp-2 **27.50%** / 0.9422 / −49.45% / 0.5562 / 16.35M / 72.22 / 29.95%；Exp-3 **25.81%** / 0.9020 / −48.13% / 0.5362 / 14.02M / 79.29（换手一律 *_avg_nav 口径）。
 - ✅ **独立重算**（本轮由主会话复跑确认）：verify_metrics.py --product 全量产物 ⇒ **69 项检查 0 失败、pass=true**（夏普 / MDD / 换手 / fee_drag 逐项一致；12-11 基线无序列，做不了）。
@@ -596,7 +596,7 @@ strict 中性化对**每一列因子**逐日做截面回归 `factor ~ 1 + 行业
 | ST 缺口合计 | **2,645 只** | **13 只**（＝跑批 `unknown_st.n_symbols`，逐项校验通过） |
 | `st_source_note` | 「仅深市 PIT…沪市 / 北交所未施加」 | 「深市真值 + 已通过深市校验的巨潮公告重建表（沪 / 北）；覆盖名单内无 ST 事件 ＝ 已知非 ST」 |
 
-- 🔴 **产物未重跑 ⇒ 不得声称产物已一致**：`phase3_strict_full_2012_v2.json`（及 800 只对照产物）**仍是修复前披露值**，本次**未修改任何已交付产物**；按 `rules.md §十四.202` 第 2 条，**未重跑前不得声称产物已一致** ⇒ 引用披露字段时**一律以 `phase3_pit_coverage_recomputed_20261215.json` 为权威替代口径**。
+- 🔴 **产物未重跑 ⇒ 不得声称产物已一致**：`phase3_strict_full_2012_v8.1.json`（及 800 只对照产物）**仍是修复前披露值**，本次**未修改任何已交付产物**；按 `rules.md §十四.202` 第 2 条，**未重跑前不得声称产物已一致** ⇒ 引用披露字段时**一律以 `phase3_pit_coverage_recomputed_20261215.json` 为权威替代口径**。
 - ✅ **800 只同源对照产物同样重算**（脚本走 `main()` 的同一条 `sample_symbols` 抽样路径 ⇒ 同源检查 **101/101**，含 `sample_board_counts` 逐位一致）：产物 `phase3_pit_coverage_recomputed_800_20261215.json`；退市股行业覆盖率 **0.00% → 100.00%**（40 只，样本已剔北交所）；沪市 ST 缺口 **363 → 0**、合计 **365 → 2**（＝跑批 `unknown_st=2`）。⇒ **两份已交付产物都有权威替代口径**。
 - **复现**（服务器 `ql` env）：
-  `/home/huangzhe/anaconda3/envs/ql/bin/python manu/etf_rotation/v8/probes/verify_pit_coverage_fix.py --artifact /mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full_2012_v2.json --out /mnt/data/siping/runs/etf_rotation_results/v8/phase3_pit_coverage_recomputed_20261215.json`（0.7 s，退出码 0）。
+  `/home/huangzhe/anaconda3/envs/ql/bin/python manu/etf_rotation/v8/probes/verify_pit_coverage_fix.py --artifact /mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full_2012_v8.1.json --out /mnt/data/siping/runs/etf_rotation_results/v8/phase3_pit_coverage_recomputed_20261215.json`（0.7 s，退出码 0）。
