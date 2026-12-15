@@ -600,3 +600,19 @@ strict 中性化对**每一列因子**逐日做截面回归 `factor ~ 1 + 行业
 - ✅ **800 只同源对照产物同样重算**（脚本走 `main()` 的同一条 `sample_symbols` 抽样路径 ⇒ 同源检查 **101/101**，含 `sample_board_counts` 逐位一致）：产物 `phase3_pit_coverage_recomputed_800_20261215.json`；退市股行业覆盖率 **0.00% → 100.00%**（40 只，样本已剔北交所）；沪市 ST 缺口 **363 → 0**、合计 **365 → 2**（＝跑批 `unknown_st=2`）。⇒ **两份已交付产物都有权威替代口径**。
 - **复现**（服务器 `ql` env）：
   `/home/huangzhe/anaconda3/envs/ql/bin/python manu/etf_rotation/v8/probes/verify_pit_coverage_fix.py --artifact /mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full_2012_v8.1.json --out /mnt/data/siping/runs/etf_rotation_results/v8/phase3_pit_coverage_recomputed_20261215.json`（0.7 s，退出码 0）。
+
+### 9.11 2026-12-15：**v8.2 自洽重跑完成（现役交付件）** ＋ 与 v8.1 逐字段比对
+
+> 用户 12-15 授权重跑（`rules.md §十四.202` 第 5 条）。**v8.2 ＝ 现役口径 ＋ 修复后披露字段的自洽产物**；v8.1 降级为「修复前披露值的历史产物」。
+
+- **全量 v8.2**：`phase3_strict_full_2012_v8.2.json`（pid 2677935，**17,185.417 s / 4.77 h**），**46/46 折**、OOS **2,898 日**、`deliverables.complete=true` / `missing=[]`；序列 `phase3_strict_full_2012_v8.2_series/`。
+  - 口径：start 2012-09-06 / end 2026-12-01 / fetch_start 2012-06-13 / warmup 60 / n_symbols **6,172**（板块和 = 6,172，剔指数 6）/ **drop_previous_test** / **all_60d** / threads 4；universe **21,694,580 行 × 3,515 日**、可交易 **12,532,167（0.5777）**。
+  - **信号**：IC **0.09994** / IC std 0.10639 / ICIR **0.93939**（年化 14.9124）/ 胜率 **83.954%** / 2,898 日；decile 单调性 1.0。
+  - **费后绩效**：Exp-1 **26.068%** / 夏普 0.90730 / MDD −48.286% / 卡玛 0.53986 / NAV 14,353,465；Exp-2 **27.505%** / **0.94217** / **−49.448%** / 0.55624 / **16,351,607**；Exp-3 **25.809%** / 0.90198 / −48.133% / 0.53621 / 14,018,423。
+  - **ST 未知 13 只**（ann 覆盖 3,075）；`w_unk` 均值 **0.00234~0.00248** ⇒ 压力测试不改变结论。
+  - **`pit_coverage`（自洽）**：退市股行业 **58.598%**（**剔北交所 100.00%**，349 只）/ 股本 58.26%（剔北交所 100%）；沪 ST 缺口 **0**；合计 **13**（＝`unknown_st`）；2026 行业覆盖 **95.027%**；`st_source_note` ＝ 新文案。
+- **800 只同源对照 v8.2**：`phase3_same_source_800_2012_v8.2.json`（**3,383.971 s**，46 折 / 2,898 日 / `same_source_sample=true`）；IC **0.08875** / ICIR 0.80545 / 胜率 **79.538%**；费后 Exp-1 **18.234%** / Exp-2 **18.536%** / Exp-3 **17.456%**（夏普 0.7160 / 0.7257 / 0.6932，MDD −48.858% / −48.032% / −49.333%）；ST 未知 **2**；`pit_coverage` 退市股行业 **100.00%**（40 只）、沪缺口 0、合计 2。
+- ✅ **独立重算**：`verify_metrics.py` 全量 v8.2 ＋ 800 只 v8.2 各 **69 项 0 失败 pass=true**。
+- ✅ **`pit_coverage` 自洽复核**：`verify_pit_coverage_fix.py` 对 v8.2 两份产物 ⇒ **100/100 与 101/101，差异全为 0**（v8.2 产物已是修复后口径）。
+- ✅ **与 v8.1 逐字段比对（零漂移铁证）**：全量 1,201→1,202 字段仅 **56** 处差异、800 只 **52** 处，**全部**落在 `pit_coverage`（修复项）＋ timing / resources / 路径元数据；**signal / performance / stress / stages 逐位一致** ⇒ 重跑只改披露、核心数字零漂移。
+- **命名**：12-14 ＝ **v8.1**（全量 ＋ 800 只对照，含 12 项改名）；本次 ＝ **v8.2**。v1~v7 零改动。
