@@ -70,16 +70,39 @@ SCALE2 = "minimax_scale2"
 #: 后台 fork 内部的环境标记（wrapper.sh 里 export）。用来阻止「fork 里再 delegate」
 CHILD_ENV = "MMX_ROUTER_CHILD"
 
-#: 消耗模式（2026-12-09 用户定规）——**所有 provider 的 fork（ultra / scale / scale2）统一跟随**：
+#: 消耗模式（2026-12-09 用户定规；2026-12-10 增 `xlow`）——**所有 provider 的 fork（ultra / scale / scale2）统一跟随**：
 #:   high = 子代理也用 MiniMax-M4（质量优先，额度烧得快）
 #:   low  = 子代理用 MiniMax-M3.1-Flash（省额度；2026-12-08 起的既有行为）
+#:   xlow = **超 low**：主 agent ＋ 子代理都用 MiniMax-M3.1-Flash（主会话也降档，最省额度）
 #: 模式落盘在 MODE_FILE；`delegate` 按次用 `-c agents.default_subagent_model=...` 注入
 #: （2026-12-09 实测：该 -c 覆盖**生效**，子代理 turn_context.model 随之改变），
 #: 所以不改全局 config.toml 也能让本次 fork 跟随模式。
+#: 🔴 只有 `xlow` 会额外注入 `-m <主模型>`（codex exec / exec fork 的专用开关）强制**主** agent 降档；
+#:    high / low **不注入**主模型（主模型仍由 config.toml 决定）⇒ 既有行为零改动。
 MODE_FILE = Path(os.environ.get("MMX_ROUTER_MODE_FILE", "~/.codex/mmx-router-mode.json")).expanduser()
 MODE_ENV = "MMX_ROUTER_MODE"
-SUBAGENT_MODELS = {"high": "MiniMax-M4", "low": "MiniMax-M3.1-Flash"}
+SUBAGENT_MODELS = {"high": "MiniMax-M4", "low": "MiniMax-M3.1-Flash",
+                   "xlow": "MiniMax-M3.1-Flash"}
+#: 各模式期望的**主 agent** 模型。`mode <m>` 会把 config.toml 顶层 `model` 同步成它
+#: （xlow ⇒ Flash；high / low ⇒ M4，所以从 xlow 切回来会把主模型恢复成 M4）。
+MAIN_MODELS = {"high": "MiniMax-M4", "low": "MiniMax-M4", "xlow": "MiniMax-M3.1-Flash"}
+#: 需要 wrapper 注入 `-m <主模型>`（强制主 agent 模型）的模式。high / low 不在内。
+FORCE_MAIN_MODEL_MODES = ("xlow",)
+#: 模式别名（用户口语「超 low」）。一律归一成规范名 `xlow` 再落盘 / 打印 / 记录。
+MODE_ALIASES = {"ultralow": "xlow", "superlow": "xlow", "超low": "xlow"}
+#: argparse 用的可选值（规范名 ＋ 别名）
+MODE_CHOICES = tuple(SUBAGENT_MODELS) + tuple(MODE_ALIASES)
 DEFAULT_MODE = "low"
+
+
+def normalize_mode(mode) -> str:
+    """把用户输入 / 落盘值 / env 值归一成**规范模式名**；不认识 ⇒ 返回空串。
+
+    大小写不敏感；别名（`ultralow` / `superlow` / `超low`）一律归一为 `xlow`。
+    """
+    m = str(mode or "").strip().lower()
+    m = MODE_ALIASES.get(m, m)
+    return m if m in SUBAGENT_MODELS else ""
 
 #: 默认阈值：ultra 的 5h 剩余高于它才派活过去
 DEFAULT_THRESHOLD = 5.0
@@ -129,8 +152,11 @@ WRAPPER_SRC = r"""#!/bin/sh
 # usage: wrapper.sh <task_file> <workdir> <last_msg_file> <rc_file> <fork_sid>
 # 包装 codex exec：结束后把退出码写进 rc_file（父进程已退出 ⇒ 拿不到 waitpid）
 # __PROVIDER__ 由调用方替换；$5 非空 ⇒ 走 codex exec fork（带上下文）
-# __SUBAGENT_MODEL__ 由调用方按**当前消耗模式**替换（high=MiniMax-M4 / low=MiniMax-M3.1-Flash）；
+# __SUBAGENT_MODEL__ 由调用方按**当前消耗模式**替换（high=MiniMax-M4 / low 与 xlow=MiniMax-M3.1-Flash）；
 #   对 ultra / scale / scale2 三种 provider **一视同仁**，不因账号不同而分档不同。
+# 主模型覆盖参数（下面两处占位符）由调用方按**当前消耗模式**替换：
+#   **只有 xlow（超 low）** 会填成 `-m <主模型>`（codex exec / exec fork 的专用开关，强制主 agent 降档）；
+#   high / low 填空串 ⇒ 主模型仍由 config.toml 决定，既有行为不变。
 # 🔴 标记「我已经在路由器的后台 fork 里」：本 fork 及其子代理**禁止**再次 delegate
 #    （嵌套 fork 会绕过分档/额度控制，还会去烧前台主 scale 账号）
 export MMX_ROUTER_CHILD=1
@@ -140,10 +166,12 @@ if [ -n "$5" ]; then
   #    沙箱用 -c sandbox_mode= 传。
   codex exec fork -c 'model_provider="__PROVIDER__"' -c 'sandbox_mode="workspace-write"' \
     -c 'agents.default_subagent_model="__SUBAGENT_MODEL__"' \
+    __MAIN_MODEL_ARGS__ \
     --skip-git-repo-check -o "$3" "$5" - < "$1"
 else
   codex exec -c 'model_provider="__PROVIDER__"' \
     -c 'agents.default_subagent_model="__SUBAGENT_MODEL__"' \
+    __MAIN_MODEL_ARGS__ \
     -s workspace-write --skip-git-repo-check -C "$2" -o "$3" - < "$1"
 fi
 echo $? > "$4"
@@ -274,20 +302,26 @@ def nested_delegate_guard(allow_nested: bool = False) -> bool:
     return True
 
 
-def resolved_models(cfg: dict, mode: str = None, injected_subagent: str = None) -> dict:
+def resolved_models(cfg: dict, mode: str = None, injected_subagent: str = None,
+                    injected_main: str = None) -> dict:
     """主/子模型分档体检（只读，不改配置）。
 
     `injected_subagent` = 本次 fork 由 wrapper 用 `-c agents.default_subagent_model=...`
     **实际注入**的模型 ⇒ 它才是 fork 里真正生效的值（2026-12-09 实测覆盖生效：
     父会话 M4 + `-c ...="MiniMax-M3.1-Flash"` ⇒ 子代理 turn_context.model = Flash）。
     不传 injected_subagent 时（纯体检）按 config.toml 的值算。
+
+    `injected_main` = 本次 fork 由 wrapper 用 `-m <主模型>` **实际注入**的主模型
+    （**只有 xlow 会注入**；high / low 不传 ⇒ 主模型仍按 config.toml 的值算）。
     """
     agents = cfg.get("agents") or {}
     feats = ((cfg.get("features") or {}).get("multi_agent_v2") or {})
-    main = str(cfg.get("model") or "")
+    main_cfg = str(cfg.get("model") or "")
+    main = str(injected_main or main_cfg)
     sub = str(agents.get("default_subagent_model") or "")
     eff = str(injected_subagent or sub)
-    mode = (mode or DEFAULT_MODE)
+    mode = (normalize_mode(mode) or DEFAULT_MODE)
+    mode_main = MAIN_MODELS.get(mode)
     warn = ""
     if not eff:
         warn = ("🔴 [agents] default_subagent_model 未配置 ⇒ 子代理会回落成主模型 "
@@ -298,12 +332,19 @@ def resolved_models(cfg: dict, mode: str = None, injected_subagent: str = None) 
         extra = ("🔴 %s 模式期望子代理 = %s，实际 = %s"
                  % (mode, SUBAGENT_MODELS.get(mode), eff))
         warn = (warn + " " + extra) if warn else extra
+    if mode in FORCE_MAIN_MODEL_MODES and main != mode_main:
+        extra = ("🔴 %s 模式期望主 agent = %s，实际 = %s"
+                 % (mode, mode_main, main or "<未设>"))
+        warn = (warn + " " + extra) if warn else extra
     return {
-        "main_model": main or None,
+        "main_model": main or None,               # fork 里**实际生效**的主模型
+        "config_main_model": main_cfg or None,     # config.toml 里的值（非 router 会话吃它）
         "subagent_model": eff or None,          # fork 里**实际生效**的子代理模型
         "config_subagent_model": sub or None,   # config.toml 里的值（非 router 会话吃它）
         "mode": mode,
         "mode_subagent_model": SUBAGENT_MODELS.get(mode),
+        "mode_main_model": mode_main,
+        "main_model_injected": bool(injected_main),
         "subagent_reasoning_effort": agents.get("default_subagent_reasoning_effort"),
         "spawn_agent_model_overrides_exposed": bool(
             feats.get("expose_spawn_agent_model_overrides")),
@@ -462,6 +503,9 @@ def cmd_status(a) -> int:
     cfg_sub = str(((cfg.get("agents") or {}).get("default_subagent_model")) or "")
     print("消耗模式 = %s ⇒ fork 子代理 = %s（来源 %s；ultra / scale / scale2 一律跟随）"
           % (mi["mode"], mi["subagent_model"], mi["source"]))
+    if mi["mode"] in FORCE_MAIN_MODEL_MODES:
+        print("  ⇒ fork 主 agent = %s（%s：wrapper 注入 -m <主模型>，主会话也降档）"
+              % (mi["main_model"], mi["mode"]))
     if cfg_sub and cfg_sub != mi["subagent_model"]:
         print("  ⚠️ config.toml [agents] default_subagent_model = %s 与模式不一致"
               "（非 router 会话吃 config；跑 `mode %s` 可对齐）" % (cfg_sub, mi["mode"]))
@@ -572,6 +616,11 @@ def _delegate(a, provider: str, prov_iv, auto_selected: bool, reason: str) -> in
     #    （先算模式再占位：非法 mode 直接退出，不在 /tmp 留下空 wrapper）
     mode_info = resolve_mode(getattr(a, "mode", None))
     sub_model = mode_info["subagent_model"]
+    # 🔴 只有 xlow（超 low）强制**主 agent** 也降档：wrapper 注入 `-m <主模型>`；
+    #    high / low 不注入（填空串）⇒ 主模型仍由 config.toml 决定，既有行为不变。
+    injected_main = (mode_info["main_model"]
+                     if mode_info["mode"] in FORCE_MAIN_MODEL_MODES else None)
+    main_args = ("-m \"%s\"" % injected_main) if injected_main else ""
     # 🔴 同一秒内连续两次派发会**撞名**：wrapper / log / rc / last / state 互相覆盖。
     #    正在跑的 /bin/sh 脚本被改写会行为错乱，state.json 被覆盖会让 watch 盯错 pid。
     #    ⇒ 先看 5 个后缀有没有已存在的；wrapper 再用 O_EXCL 原子占位（防并发竞态）。
@@ -596,10 +645,12 @@ def _delegate(a, provider: str, prov_iv, auto_selected: bool, reason: str) -> in
 
     with os.fdopen(wfd, "w", encoding="utf-8") as wfh:
         wfh.write(WRAPPER_SRC.replace("__PROVIDER__", provider)
-                  .replace("__SUBAGENT_MODEL__", sub_model))
+                  .replace("__SUBAGENT_MODEL__", sub_model)
+                  .replace("__MAIN_MODEL_ARGS__", main_args))
     os.chmod(wrapper, 0o700)   # O_CREAT 的 mode 会被 umask 削 ⇒ 显式补回 0700
 
-    tiers = resolved_models(cfg, mode=mode_info["mode"], injected_subagent=sub_model)
+    tiers = resolved_models(cfg, mode=mode_info["mode"], injected_subagent=sub_model,
+                            injected_main=injected_main)
 
     try:
         fh = open(log_path, "wb")
@@ -895,44 +946,49 @@ def set_default_provider(path: Path, name: str) -> dict:
     return {"ok": True, "from": prev, "to": name, "config": str(path), "backup": str(bak)}
 
 
-# ---------------------------------------------------------------- 消耗模式（high / low）
+# ---------------------------------------------------------------- 消耗模式（high / low / xlow）
 def read_mode() -> dict:
     """读当前消耗模式。优先级：env MMX_ROUTER_MODE > MODE_FILE > DEFAULT_MODE。"""
-    env = (os.environ.get(MODE_ENV) or "").strip().lower()
-    if env in SUBAGENT_MODELS:
+    env = normalize_mode(os.environ.get(MODE_ENV))
+    if env:
         return {"mode": env, "source": "env:" + MODE_ENV,
-                "subagent_model": SUBAGENT_MODELS[env], "updated_at": None}
+                "subagent_model": SUBAGENT_MODELS[env],
+                "main_model": MAIN_MODELS[env], "updated_at": None}
     try:
         data = json.loads(MODE_FILE.read_text(encoding="utf-8"))
-        m = str(data.get("mode") or "").strip().lower()
-        if m in SUBAGENT_MODELS:
+        m = normalize_mode(data.get("mode"))
+        if m:
             return {"mode": m, "source": str(MODE_FILE),
                     "subagent_model": SUBAGENT_MODELS[m],
+                    "main_model": MAIN_MODELS[m],
                     "updated_at": data.get("updated_at")}
     except (OSError, ValueError):
         pass
     return {"mode": DEFAULT_MODE, "source": "default",
-            "subagent_model": SUBAGENT_MODELS[DEFAULT_MODE], "updated_at": None}
+            "subagent_model": SUBAGENT_MODELS[DEFAULT_MODE],
+            "main_model": MAIN_MODELS[DEFAULT_MODE], "updated_at": None}
 
 
 def resolve_mode(cli_mode: str = None) -> dict:
     """CLI --mode 优先（仅本次派发），否则读落盘模式。"""
     if cli_mode:
-        m = str(cli_mode).strip().lower()
-        if m not in SUBAGENT_MODELS:
-            raise SystemExit("🔴 --mode 只能是 high / low（收到 %r）" % cli_mode)
+        m = normalize_mode(cli_mode)
+        if not m:
+            raise SystemExit("🔴 --mode 只能是 high / low / xlow（收到 %r）" % cli_mode)
         return {"mode": m, "source": "cli", "subagent_model": SUBAGENT_MODELS[m],
+                "main_model": MAIN_MODELS[m],
                 "updated_at": None}
     return read_mode()
 
 
 def write_mode(mode: str) -> dict:
     """把模式落盘到 MODE_FILE（0600）。delegate 每次派发都会读它。"""
-    m = str(mode).strip().lower()
-    if m not in SUBAGENT_MODELS:
-        return {"ok": False, "error": "mode 只能是 high / low"}
+    m = normalize_mode(mode)
+    if not m:
+        return {"ok": False, "error": "mode 只能是 high / low / xlow"}
     MODE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"mode": m, "subagent_model": SUBAGENT_MODELS[m], "updated_at": now_iso()}
+    payload = {"mode": m, "subagent_model": SUBAGENT_MODELS[m],
+               "main_model": MAIN_MODELS[m], "updated_at": now_iso()}
     MODE_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
                          encoding="utf-8")
     try:
@@ -993,6 +1049,73 @@ def set_default_subagent_model(path: Path, model: str) -> dict:
                 "to": model, "backup": str(bak)}
     return {"ok": True, "from": prev, "to": model, "config": str(path),
             "backup": str(bak)}
+
+
+def set_main_model(path: Path, model: str) -> dict:
+    """把 config.toml **顶层** `model = "..."` 改成 model。
+
+    备份 → 改 → 读回（tomllib 解析 + 取值）校验，校验失败自动回滚。返回结果 dict（不打印）。
+    只动**第一个 `[section]` 之前**的顶层 `model` 键；`model_provider` / `model_reasoning_effort`
+    等同前缀键不会被误改（正则要求 `model` 后面紧跟 `=`）。
+    已经是目标值 ⇒ 直接返回 `ok + unchanged`（**不写盘、不留备份**）。
+    """
+    if not path.is_file():
+        return {"ok": False, "error": "找不到配置：%s" % path}
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    end = len(lines)
+    for j, ln in enumerate(lines):
+        if re.match(r"^\s*\[", ln):
+            end = j
+            break
+    prev = None
+    replaced = False
+    for k in range(0, end):
+        m = re.match(r'^(\s*model\s*=\s*)"([^"]*)"(.*)$', lines[k].rstrip("\n"))
+        if m:
+            prev = m.group(2)
+            if prev == model:
+                return {"ok": True, "unchanged": True, "from": prev, "to": model,
+                        "config": str(path), "backup": None}
+            lines[k] = '%s"%s"%s\n' % (m.group(1), model, m.group(3))
+            replaced = True
+            break
+    if not replaced:
+        if end > 0 and not lines[end - 1].endswith("\n"):
+            lines[end - 1] += "\n"
+        lines.insert(end, 'model = "%s"\n' % model)
+    ts = time.strftime("%Y%m%dT%H%M%S")
+    bak = path.with_suffix(path.suffix + ".bak_main_%s_%d" % (ts, os.getpid()))
+    n = 0
+    while bak.exists():          # 同一进程同一秒内连切两次 ⇒ 不许互相覆盖备份
+        n += 1
+        bak = path.with_suffix(path.suffix + ".bak_main_%s_%d_%d" % (ts, os.getpid(), n))
+    shutil.copy2(path, bak)
+    path.write_text("".join(lines), encoding="utf-8")
+    try:
+        cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        shutil.copy2(bak, path)
+        return {"ok": False, "error": "读回解析失败，已回滚：%r" % exc,
+                "backup": str(bak)}
+    got = str(cfg.get("model") or "")
+    if got != model:
+        shutil.copy2(bak, path)
+        return {"ok": False, "error": "读回校验失败，已回滚", "from": prev,
+                "to": model, "backup": str(bak)}
+    return {"ok": True, "from": prev, "to": model, "config": str(path),
+            "backup": str(bak)}
+
+
+def main_model_sync_needed(mode: str, cur_main: str) -> bool:
+    """`mode <m>` 该不该动 config.toml 顶层 `model`（**「其他不修改」的边界**）。
+
+    * `xlow`（强制主 agent 降档）⇒ **一定要写**（缺键也插入）。
+    * `high` / `low` ⇒ 只有当前值是**路由器自己的模型**（`MiniMax-M4` / `MiniMax-M3.1-Flash`，
+      即从 xlow 切回来要把主模型恢复成 M4）才写；**自定义主模型 / 缺键 ⇒ 不动**（保持既有行为）。
+    """
+    if mode in FORCE_MAIN_MODEL_MODES:
+        return True
+    return str(cur_main or "") in set(MAIN_MODELS.values())
 
 
 # ---------------------------------------------------------------- 子代理并发上限
@@ -1272,17 +1395,25 @@ def cmd_banner(a) -> int:
     """
     info = thread_info()
     mi = read_mode()
-    print("【会话启动】provider = %s ｜ token 模式 = %s（子代理 %s；主会话 %s）｜ provider 来源 %s"
-          % (info.get("provider") or "<未知>", mi["mode"], mi["subagent_model"],
-             info.get("model") or "<未知>", info.get("source")))
+    line = ("【会话启动】provider = %s ｜ token 模式 = %s（子代理 %s；主会话 %s）｜ provider 来源 %s"
+            % (info.get("provider") or "<未知>", mi["mode"], mi["subagent_model"],
+               info.get("model") or "<未知>", info.get("source")))
+    if (mi["mode"] in FORCE_MAIN_MODEL_MODES
+            and (info.get("model") or "") != mi["main_model"]):
+        line += (" ｜ ⚠️ 本模式主 agent 应为 %s（当前会话是 %s；新开会话 / resume 才生效）"
+                 % (mi["main_model"], info.get("model") or "<未知>"))
+    print(line)
     return 0
 
 
 def cmd_mode(a) -> int:
-    """消耗模式：high（子代理 M4）/ low（子代理 Flash）/ status（只看不动）。
+    """消耗模式：high（子代理 M4）/ low（子代理 Flash）/ xlow（主 ＋ 子都 Flash）/ status（只看不动）。
 
-    high|low 会 ① 写模式文件（delegate 按次注入用）② 改 config.toml 的
-    [agents] default_subagent_model（让非 router 的普通会话也跟随）。
+    high|low|xlow 会 ① 写模式文件（delegate 按次注入用）② 改 config.toml 的
+    [agents] default_subagent_model（让非 router 的普通会话也跟随）③ 顶层 `model`：
+    `xlow` ⇒ **强制**写成 Flash；`high` / `low` ⇒ 只有当前值是路由器自己的模型
+    （M4 / Flash，即从 xlow 切回来）才写，**自定义主模型 / 缺键一律不动**（其他不修改）。
+    已经是目标值 ⇒ 不写盘、不留备份。
     🔴 只对之后新开的会话 / 之后派发的 fork 生效。
     """
     path = Path(a.config).expanduser() if a.config else CONFIG
@@ -1295,20 +1426,35 @@ def cmd_mode(a) -> int:
         info = read_mode()
         cfg = load_config(path)
         cfg_sub = str(((cfg.get("agents") or {}).get("default_subagent_model")) or "")
+        cfg_main = str(cfg.get("model") or "")
         info["config_subagent_model"] = cfg_sub or None
         info["config_in_sync"] = (cfg_sub == info["subagent_model"])
+        info["config_main_model"] = cfg_main or None
+        info["config_main_in_sync"] = (cfg_main == info["main_model"])
+        info["config_main_would_sync"] = main_model_sync_needed(info["mode"], cfg_main)
         if getattr(a, "json", False):
             print(json.dumps(info, ensure_ascii=False))
             return 0
         print("mode = %s（来源 %s）" % (info["mode"], info["source"]))
         print("  该模式下 fork 子代理 = %s（ultra / scale / scale2 一律跟随）"
               % info["subagent_model"])
+        print("  该模式下主 agent = %s（%s）"
+              % (info["main_model"],
+                 "wrapper 注入 -m <主模型>（主会话也降档）"
+                 if info["mode"] in FORCE_MAIN_MODEL_MODES else "沿用 config.toml（不注入）"))
         print("  config.toml [agents] default_subagent_model = %s%s"
               % (cfg_sub or "<未设>",
                  "" if info["config_in_sync"] else
                  "  ⚠️ 与模式不一致（非 router 会话吃 config；跑「mode %s」对齐）"
                  % info["mode"]))
-        print("  提示：mode high|low 会同时改 config.toml（除非 --no-config）；新会话 / resume 立即生效，"
+        print("  config.toml model = %s%s"
+              % (cfg_main or "<未设>",
+                 "" if info["config_main_in_sync"] else
+                 ("  ⚠️ 与模式不一致（跑「mode %s」对齐）" % info["mode"])
+                 if info["config_main_would_sync"] else
+                 ("  ℹ️ 自定义主模型 / 缺键 ⇒ 本模式不动它（模式期望 %s）"
+                  % info["main_model"])))
+        print("  提示：mode high|low|xlow 会同时改 config.toml（除非 --no-config）；新会话 / resume 立即生效，"
               "运行中的会话按 mmx-quota-router mode model 的输出显式传 model")
         return 0
     res = write_mode(a.action)
@@ -1316,12 +1462,24 @@ def cmd_mode(a) -> int:
         sys.stderr.write("🔴 %s\n" % res.get("error"))
         return 2
     out = {"ok": True, "mode": res["mode"], "subagent_model": res["subagent_model"],
-           "mode_file": res["file"]}
+           "main_model": res["main_model"], "mode_file": res["file"]}
     if not getattr(a, "no_config", False):
         cres = set_default_subagent_model(path, res["subagent_model"])
         out["config"] = cres
         if not cres.get("ok"):
             sys.stderr.write("🔴 改 config.toml 失败：%s\n" % cres.get("error"))
+            return 2
+        cur_main = str(load_config(path).get("model") or "")
+        if main_model_sync_needed(res["mode"], cur_main):
+            mres = set_main_model(path, res["main_model"])
+        else:
+            # 🔴 「其他不修改」：high / low 不碰自定义主模型 / 缺键（xlow 才会强制写）
+            mres = {"ok": True, "skipped": True, "current": cur_main or None,
+                    "to": res["main_model"],
+                    "reason": "顶层 model 是自定义值 / 缺键 ⇒ 本模式不动它"}
+        out["config_main"] = mres
+        if not mres.get("ok"):
+            sys.stderr.write("🔴 改 config.toml 主模型失败：%s\n" % mres.get("error"))
             return 2
     out["note"] = ("新会话 / resume / router fork 立即跟随；本会话之后再开子代理，按 "
                    "mmx-quota-router mode model 的输出显式传 model（没有 model 参数的老会话"
@@ -1565,8 +1723,9 @@ def main(argv=None) -> int:
                    help="显式指定后台 fork 用哪个账号（跳过自动选号；scale2 只能这样手动指定）")
     p.add_argument("--allow-nested", action="store_true",
                    help="🔴 允许在后台 fork 内部再次派生（默认禁止；嵌套 fork 会烧主 scale）")
-    p.add_argument("--mode", choices=["high", "low"], default=None,
-                   help="本次派发的子代理档位（默认读 mode 文件）：high=M4 / low=Flash")
+    p.add_argument("--mode", choices=list(MODE_CHOICES), default=None,
+                   help="本次派发的档位（默认读 mode 文件）：high=子代理 M4 / low=子代理 Flash / "
+                        "xlow=主+子 Flash")
     p.set_defaults(fn=cmd_delegate)
 
     p = sub.add_parser("delegate-ultra", help="显式把任务丢给 ultra 账号在后台跑（不够就不派）")
@@ -1577,8 +1736,9 @@ def main(argv=None) -> int:
     p.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     p.add_argument("--allow-nested", action="store_true",
                    help="🔴 允许在后台 fork 内部再次派生（默认禁止；嵌套 fork 会烧主 scale）")
-    p.add_argument("--mode", choices=["high", "low"], default=None,
-                   help="本次派发的子代理档位（默认读 mode 文件）：high=M4 / low=Flash")
+    p.add_argument("--mode", choices=list(MODE_CHOICES), default=None,
+                   help="本次派发的档位（默认读 mode 文件）：high=子代理 M4 / low=子代理 Flash / "
+                        "xlow=主+子 Flash")
     p.set_defaults(fn=cmd_delegate_ultra)
 
     p = sub.add_parser("use-provider", help="改默认 model_provider（只影响之后新开的会话）")
@@ -1597,8 +1757,9 @@ def main(argv=None) -> int:
     p.set_defaults(fn=cmd_banner)
 
     p = sub.add_parser("mode",
-                       help="消耗模式：high=子代理 M4 / low=子代理 Flash / status=只读")
-    p.add_argument("action", choices=["high", "low", "status", "model"],
+                       help="消耗模式：high=子代理 M4 / low=子代理 Flash / xlow=主+子 Flash / "
+                            "status=只读")
+    p.add_argument("action", choices=list(MODE_CHOICES) + ["status", "model"],
                    help="model = 只输出当前模式该用的子代理模型名（单 token，给 spawn_agent 用）")
     p.add_argument("--config", default="", help="目标 config.toml（默认本机）")
     p.add_argument("--no-config", action="store_true",

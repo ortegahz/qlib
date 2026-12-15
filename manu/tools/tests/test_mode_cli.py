@@ -233,6 +233,94 @@ check("[agents] 在文件末尾且末行无换行 ⇒ 插入成功且可解析",
 res = R.set_default_subagent_model(tmp / "nope.toml", "MiniMax-M4")
 check("config 不存在 ⇒ ok=false", res.get("ok") is False, res)
 
+# =====================================================================
+# 6) 超 low（xlow，2026-12-10）：主 ＋ 子都 Flash；config.toml 顶层 model 同步；切回 low 恢复 M4
+# =====================================================================
+with ModeSandbox(mode="low") as sb:
+    rc, out = sb.run("xlow", "--config", str(sb.cfg))
+    doc = json.loads(out)
+    cfg = tomllib.loads(sb.cfg_text())
+    check("mode xlow：模式文件 + 子代理 + 主模型全 Flash",
+          rc == 0 and sb.mode()["mode"] == "xlow"
+          and sb.mode()["subagent_model"] == "MiniMax-M3.1-Flash"
+          and sb.mode()["main_model"] == "MiniMax-M3.1-Flash"
+          and cfg["agents"]["default_subagent_model"] == "MiniMax-M3.1-Flash"
+          and cfg["model"] == "MiniMax-M3.1-Flash"
+          and doc["main_model"] == "MiniMax-M3.1-Flash"
+          and doc["config"]["ok"] and doc["config_main"]["ok"], (rc, doc))
+    check("mode xlow：其它键没被破坏",
+          cfg["model_provider"] == "minimax_scale" and cfg["agents"]["max_depth"] == 1
+          and cfg["tui"]["screen_reader_detection_done"] is True, cfg)
+    rc, out = sb.run("model")
+    check("mode model（xlow）= Flash", rc == 0 and out == "MiniMax-M3.1-Flash\n", repr(out))
+    rc, out = sb.run("status", "--json", "--config", str(sb.cfg))
+    st = json.loads(out)
+    check("mode status --json（xlow）：主 / 子都 in_sync",
+          rc == 0 and st["mode"] == "xlow" and st["main_model"] == "MiniMax-M3.1-Flash"
+          and st["config_main_model"] == "MiniMax-M3.1-Flash"
+          and st["config_in_sync"] is True and st["config_main_in_sync"] is True, st)
+    rc, out = sb.run("low", "--config", str(sb.cfg))
+    cfg = tomllib.loads(sb.cfg_text())
+    check("从 xlow 切回 low：主模型恢复 M4 ＋ 子代理 Flash",
+          rc == 0 and sb.mode()["mode"] == "low" and cfg["model"] == "MiniMax-M4"
+          and cfg["agents"]["default_subagent_model"] == "MiniMax-M3.1-Flash", (rc, out))
+
+with ModeSandbox(mode="low") as sb:
+    before = sb.cfg_text()
+    rc, out = sb.run("xlow", "--no-config", "--config", str(sb.cfg))
+    doc = json.loads(out)
+    check("xlow --no-config：只写模式文件，config 一字未改",
+          rc == 0 and doc.get("ok") is True and doc.get("mode") == "xlow"
+          and "config" not in doc and "config_main" not in doc
+          and sb.cfg_text() == before, (rc, doc))
+
+with ModeSandbox(mode="low") as sb:
+    rc, out = sb.run("超low", "--config", str(sb.cfg))
+    doc = json.loads(out)
+    check("别名「超low」= xlow（落盘规范名）",
+          rc == 0 and doc["mode"] == "xlow" and sb.mode()["mode"] == "xlow", (rc, doc))
+
+with ModeSandbox(mode="high") as sb:
+    rc, out = sb.run("low", "--config", str(sb.cfg))
+    doc = json.loads(out)
+    check("mode low：主模型已是 M4 ⇒ unchanged、不留 .bak_main_*",
+          rc == 0 and doc["config_main"].get("unchanged") is True
+          and not list(sb.tmp.glob("config.toml.bak_main_*")), doc.get("config_main"))
+
+# =====================================================================
+# 7) 「其他不修改」边界：high / low 不碰自定义主模型；xlow 才强制写；非法 mode 被拒
+# =====================================================================
+CUSTOM_CFG = ('model = "gpt-5-codex"\nmodel_provider = "minimax_scale"\n\n'
+              '[agents]\nmax_depth = 1\ndefault_subagent_model = "MiniMax-M3.1-Flash"\n')
+with ModeSandbox(mode="low", cfg_body=CUSTOM_CFG) as sb:
+    rc, out = sb.run("low", "--config", str(sb.cfg))
+    doc = json.loads(out)
+    cfg = tomllib.loads(sb.cfg_text())
+    check("自定义主模型 + mode low ⇒ 顶层 model 不动（其他不修改）",
+          rc == 0 and cfg["model"] == "gpt-5-codex"
+          and doc["config_main"].get("skipped") is True
+          and not list(sb.tmp.glob("config.toml.bak_main_*")), (rc, doc.get("config_main")))
+    rc, out = sb.run("status", "--json", "--config", str(sb.cfg))
+    st = json.loads(out)
+    check("status --json：自定义主模型 ⇒ in_sync=false / would_sync=false",
+          rc == 0 and st["config_main_model"] == "gpt-5-codex"
+          and st["config_main_in_sync"] is False
+          and st["config_main_would_sync"] is False, st)
+    rc, out = sb.run("status", "--config", str(sb.cfg))
+    check("status（文本）：自定义主模型 ⇒ 提示「不动它」而不是「跑 mode 对齐」",
+          rc == 0 and "不动它" in out and "跑「mode low」对齐" not in out, out)
+    rc, out = sb.run("xlow", "--config", str(sb.cfg))
+    cfg = tomllib.loads(sb.cfg_text())
+    check("自定义主模型 + mode xlow ⇒ 强制写成 Flash",
+          rc == 0 and cfg["model"] == "MiniMax-M3.1-Flash", (rc, out))
+
+with ModeSandbox(mode="low") as sb:
+    try:
+        sb.run("bogus")
+        check("mode bogus ⇒ argparse 拒绝（rc=2）", False)
+    except SystemExit as e:
+        check("mode bogus ⇒ argparse 拒绝（rc=2）", e.code == 2, e.code)
+
 print("\n[PASS] %d/%d 断言通过" % (OK, OK + FAIL) if not FAIL else
       "\n[FAIL] %d/%d 断言通过" % (OK, OK + FAIL))
 sys.exit(1 if FAIL else 0)

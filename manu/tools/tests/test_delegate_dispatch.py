@@ -360,6 +360,48 @@ check("新 base 仍符合 /tmp/ultra_run_*.sh 约定（watch / 嵌套防护靠�
 check("新 base 仍含 ultra_run（proc_alive 的 needle）", "ultra_run" in (d.wrapper_path or ""))
 d.cleanup()
 
+# ---- 10) 超 low（xlow，2026-12-10）：主 agent 也注入 Flash；high / low 不注入主模型
+d = Dispatch([], QUOTAS_ULTRA, mode="xlow")
+check("xlow：wrapper 注入子代理 Flash ＋ 主模型 Flash",
+      d.rc == 0 and 'agents.default_subagent_model="MiniMax-M3.1-Flash"' in d.wrapper
+      and '-m "MiniMax-M3.1-Flash"' in d.wrapper, d.wrapper[:220])
+check("xlow：state / 日志头记录主模型 Flash",
+      d.doc.get("mode") == "xlow" and d.doc.get("main_model") == "MiniMax-M3.1-Flash"
+      and d.doc.get("main_model_injected") is True
+      and "main_model=MiniMax-M3.1-Flash" in d.log, (d.doc.get("main_model"), d.log[:160]))
+check("xlow：无分档告警", d.doc.get("model_tier_warn") is None, d.doc.get("model_tier_warn"))
+check("xlow：占位符替换干净", "__MAIN_MODEL_ARGS__" not in d.wrapper
+      and "__SUBAGENT_MODEL__" not in d.wrapper)
+check("xlow：wrapper 语法合法（sh -n）",
+      bool(d.wrapper_path) and subprocess.run(["sh", "-n", d.wrapper_path]).returncode == 0)
+check("🔴 xlow 路径同样不漏 key",
+      all(k not in b for k in ALL_KEYS for b in d.blobs())
+      and all("sk-cp-" not in b for b in d.blobs()))
+d.cleanup()
+
+d = Dispatch([], QUOTAS_ULTRA, mode="low")
+check("low：不注入主模型（占位符替换成空）",
+      d.rc == 0 and "__MAIN_MODEL_ARGS__" not in d.wrapper
+      and '-m "' not in d.wrapper and d.doc.get("main_model") == "MiniMax-M4"
+      and d.doc.get("main_model_injected") is False, d.wrapper[:220])
+check("low：wrapper 语法合法（sh -n）",
+      bool(d.wrapper_path) and subprocess.run(["sh", "-n", d.wrapper_path]).returncode == 0)
+d.cleanup()
+
+d = Dispatch([], QUOTAS_ULTRA, mode="high")
+check("high：不注入主模型",
+      d.rc == 0 and '-m "' not in d.wrapper
+      and d.doc.get("main_model") == "MiniMax-M4", d.wrapper[:220])
+d.cleanup()
+
+d = Dispatch(["--mode", "xlow"], QUOTAS_ULTRA, mode="low")
+check("--mode xlow 只覆盖本次派发（不改模式文件）",
+      d.rc == 0 and d.doc.get("mode") == "xlow" and d.doc.get("mode_source") == "cli"
+      and '-m "MiniMax-M3.1-Flash"' in d.wrapper
+      and json.loads(d.mode_file.read_text(encoding="utf-8"))["mode"] == "low",
+      (d.doc.get("mode"), d.wrapper[:220]))
+d.cleanup()
+
 print("\n[PASS] %d/%d 断言通过" % (OK, OK + FAIL) if not FAIL else
       "\n[FAIL] %d/%d 断言通过" % (OK, OK + FAIL))
 sys.exit(1 if FAIL else 0)
