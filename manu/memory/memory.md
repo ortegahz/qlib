@@ -10925,5 +10925,6 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
   - 退市股行业覆盖率 **1.17% → 58.60%**（含北交所 599 只）；**剔北交所 100.00%**（349 只）；退市股股本覆盖率含北交所 58.26%（与旧值一致）/ **剔北交所 100.00%**。
   - 逐年行业 PIT 覆盖率 **+4.92~5.57 pp**（2012 36.22% → 41.14%；2026 89.45% → **95.03%**）。
   - 沪市 ST 缺口 **2,035 → 0**；ST 缺口合计 **2,645 → 13**（＝跑批 `unknown_st.n_symbols=13`，脚本内逐项校验通过）。
+  - ✅ **800 只同源对照产物同样重算**（`phase3_pit_coverage_recomputed_800_20261215.json`；脚本走 `main()` 的同一条 `sample_symbols` 抽样路径 ⇒ 同源检查 **101/101**，含 `sample_board_counts` 逐位一致）：退市股行业覆盖率 **0.00% → 100.00%**（40 只）；沪市 ST 缺口 **363 → 0**、合计 **365 → 2**（＝跑批 `unknown_st=2`）。⇒ **两份已交付产物都有权威替代口径**。
 - 🔴 **产物未重跑**：已交付产物 `phase3_strict_full_2012_v2.json`（及 800 只对照产物）**仍是修复前披露值**，本轮**未修改任何已交付产物**；按 `rules.md §十四.202` 第 2 条 **未重跑前不得声称产物已一致** ⇒ 引用披露字段一律以 `phase3_pit_coverage_recomputed_20261215.json` 为权威替代口径。修复只动披露函数，**训练 / 预测 / 回测 / 指标数字不受影响**。
 - **复现**（服务器 `ql` env，线程 ≤4）：`cd /tmp/pycharm_project_3b68a403 && OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 /home/huangzhe/anaconda3/envs/ql/bin/python manu/etf_rotation/v8/probes/verify_pit_coverage_fix.py --artifact /mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full_2012_v2.json --out /mnt/data/siping/runs/etf_rotation_results/v8/phase3_pit_coverage_recomputed_20261215.json`（0.7 s，exit 0）；单测 `python -m pytest manu/etf_rotation/v8/tests -q`。

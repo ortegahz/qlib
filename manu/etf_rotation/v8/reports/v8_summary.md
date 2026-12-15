@@ -597,5 +597,6 @@ strict 中性化对**每一列因子**逐日做截面回归 `factor ~ 1 + 行业
 | `st_source_note` | 「仅深市 PIT…沪市 / 北交所未施加」 | 「深市真值 + 已通过深市校验的巨潮公告重建表（沪 / 北）；覆盖名单内无 ST 事件 ＝ 已知非 ST」 |
 
 - 🔴 **产物未重跑 ⇒ 不得声称产物已一致**：`phase3_strict_full_2012_v2.json`（及 800 只对照产物）**仍是修复前披露值**，本次**未修改任何已交付产物**；按 `rules.md §十四.202` 第 2 条，**未重跑前不得声称产物已一致** ⇒ 引用披露字段时**一律以 `phase3_pit_coverage_recomputed_20261215.json` 为权威替代口径**。
+- ✅ **800 只同源对照产物同样重算**（脚本走 `main()` 的同一条 `sample_symbols` 抽样路径 ⇒ 同源检查 **101/101**，含 `sample_board_counts` 逐位一致）：产物 `phase3_pit_coverage_recomputed_800_20261215.json`；退市股行业覆盖率 **0.00% → 100.00%**（40 只，样本已剔北交所）；沪市 ST 缺口 **363 → 0**、合计 **365 → 2**（＝跑批 `unknown_st=2`）。⇒ **两份已交付产物都有权威替代口径**。
 - **复现**（服务器 `ql` env）：
   `/home/huangzhe/anaconda3/envs/ql/bin/python manu/etf_rotation/v8/probes/verify_pit_coverage_fix.py --artifact /mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full_2012_v2.json --out /mnt/data/siping/runs/etf_rotation_results/v8/phase3_pit_coverage_recomputed_20261215.json`（0.7 s，退出码 0）。

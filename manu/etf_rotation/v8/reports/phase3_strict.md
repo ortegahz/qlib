@@ -408,3 +408,4 @@ cd /tmp/pycharm_project_3b68a403 && /home/huangzhe/anaconda3/envs/ql/bin/python 
 - **修了什么**：`pit_coverage_report` 三处（申万兜底计入退市股行业覆盖率 / ST 缺口排除沪·北覆盖名单 / `st_source_note` 动态化）；单测 **340 passed**（12-14 为 339）。
 - **全量函数级重算**（`probes/verify_pit_coverage_fix.py` ⇒ `phase3_pit_coverage_recomputed_20261215.json`）：同源检查 **100/100**；退市股行业覆盖率 **1.17% → 58.60%**（**剔北交所 100.00%**，349 只）；逐年行业覆盖率 **+4.92~5.57 pp**（2026：89.45% → 95.03%）；沪市 ST 缺口 **2,035 → 0**、合计 **2,645 → 13**（＝跑批 `unknown_st=13`）。
 - 🔴 **§12 的产物 `phase3_strict_full_2012_v2.json` 仍是修复前披露值**（未重跑、未改产物）；披露字段以重算产物为准。训练 / 预测 / 回测 / 指标数字**不受影响**（同源检查里 `shares_pit_ratio` / `st_pit_ratio` / 日期轴逐位不变）。
+- ✅ **800 只同源对照产物**（§12）同样重算：`phase3_pit_coverage_recomputed_800_20261215.json`（同源检查 **101/101**）；退市股行业覆盖率 **0.00% → 100.00%**（40 只）；沪 ST 缺口 **363 → 0**、合计 **365 → 2**（＝`unknown_st=2`）。

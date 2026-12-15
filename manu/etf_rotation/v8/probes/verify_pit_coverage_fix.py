@@ -63,7 +63,22 @@ def main() -> int:
     # ---------------- 与 main() 逐字同源的输入 ----------------
     src = QlibSource()
     inst = src.instruments()
-    symbols = sorted({str(s) for s in inst["symbol"].astype(str)})
+    sample_counts = None
+    if bool(meta.get("same_source_sample")):
+        # 🔴 同源对照产物（`--n-stocks N --same-source-sample`）必须走 main() 的**同一条抽样路径**，
+        #    否则重算出来的就不是那个样本的披露值（n_stocks = 剔指数后的 n_symbols ＋ 剔掉的指数数）。
+        n_stocks = int(meta["n_symbols"]) + int(meta["n_index_like_excluded"])
+        symbols, sample_counts = probe.sample_symbols(
+            inst,
+            start,
+            end,
+            n_stocks,
+            int(meta.get("seed", 20261210)),
+            exclude_bse=True,
+            exclude_index_like=True,
+        )
+    else:
+        symbols = sorted({str(s) for s in inst["symbol"].astype(str)})
     symbols, n_index_like = probe.drop_index_like(symbols)
     board_counts = probe.board_counts_of(symbols)
 
@@ -96,6 +111,8 @@ def main() -> int:
     chk("meta.n_symbols", int(meta["n_symbols"]), len(symbols))
     chk("meta.board_counts", meta["board_counts"], board_counts)
     chk("meta.n_index_like_excluded", int(meta["n_index_like_excluded"]), int(n_index_like))
+    if meta.get("sample_board_counts") is not None:
+        chk("meta.sample_board_counts", meta["sample_board_counts"], sample_counts)
     chk("meta.fetch_start", str(meta["fetch_start"]), str(pd.Timestamp(fetch_start).date()))
     chk("meta.warmup_days_effective", int(meta["warmup_days_effective"]), int(warmup_eff))
     chk("pit_coverage.n_dates", int(old["n_dates"]), int(new["n_dates"]))
@@ -176,6 +193,7 @@ def main() -> int:
             "fetch_start": str(pd.Timestamp(fetch_start).date()),
             "n_symbols": len(symbols),
             "board_counts": board_counts,
+            "same_source_sample": bool(meta.get("same_source_sample")),
             "external_root": str(root),
             "elapsed_sec": round(elapsed, 3),
             "carried_fields": ["pit_coverage.years[].n_tradable_rows（来自产物，未重算）"],
