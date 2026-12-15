@@ -7166,6 +7166,7 @@ ETF 轮动分析流水线（`manu/etf_rotation/daily/`）：**按需触发** →
    - pit_coverage.delisted.industry_pit_symbol_ratio = 1.17% **只统计主表**、未计申万兜底（权威口径见 external_coverage_2012.json：ex-BSE 行业覆盖 99.93%）。
    ⇒ **发现陈旧披露字段必须当轮登记为缺陷并给出权威替代口径**；修字段文案后**必须重跑**才允许声称产物已一致（不许只改代码就宣称产物已修）。
 3. **验证链（现役口径已全部跑通）**：独立重算 verify_metrics.py **69 项 0 失败 pass=true**；800 只同源对照（--same-source-sample，同口径）**verify 同样 pass**；v8 全量单测 **339 passed**。
+4. 🔴 **2026-12-15 修复进展（代码已修 ＋ 权威替代口径已出；产物仍未重跑）**：`pit_coverage_report` 三处已修（退市股行业覆盖率计入申万 PIT 兜底 / ST 缺口排除沪·北覆盖名单 / `st_source_note` 随 ann 表切换）＋ 新单测（v8 单测 **340 passed**）；新增 `v8/probes/verify_pit_coverage_fix.py` 做**全量函数级重算**（同源检查 100/100）⇒ 权威替代口径产物 `phase3_pit_coverage_recomputed_20261215.json`（退市股行业 1.17%→58.60%、剔北交所 100.00%；逐年行业 +4.92~5.57 pp；沪 ST 缺口 2,035→0、合计 2,645→13＝unknown_st）。🔴 **已交付产物 `phase3_strict_full_2012_v2.json` 仍是修复前披露值 ⇒ 按本条第 2 款，未重跑前不得声称产物已一致**；重跑（全量 4.64 h ＋ 800 只同源对照 0.6 h）**须用户当轮明确授权**。
 
 ## 【skill 位置与同步 · 2026-12-08 用户定规】
 

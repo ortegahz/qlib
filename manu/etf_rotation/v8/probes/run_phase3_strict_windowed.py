@@ -49,6 +49,7 @@ from v8.data.external import (  # noqa: E402
     build_st_series,
     ext_root,
     load_industry_pit,
+    load_industry_sw_fallback,
     load_shares_pit,
     load_st_coverage,
     load_st_pit,
@@ -298,6 +299,15 @@ def pit_coverage_report(
 
     ind_f = _first_ns(ind_first)
     shr_f = _first_ns(shr_first)
+    # 🔴 2026-12-15 修（缺陷登记见 v8_summary.md §9.9）：退市股行业覆盖率此前**只统计主表**
+    # （实测 `delisted.industry_pit_symbol_ratio = 1.17%`），未计申万 PIT 兜底
+    # ⇒ 与 `build_industry_series` 的实际口径不一致。兜底**只给主表完全没有的标的**（不覆盖既有 PIT）。
+    fb_recs = load_industry_sw_fallback(root)
+    if len(fb_recs):
+        fb_recs = fb_recs[~fb_recs["symbol"].isin(set(ind_recs["symbol"].unique()))]
+        if len(fb_recs):
+            fb_first = fb_recs.groupby("symbol")["effective_date"].min()
+            ind_f = np.where(ind_f == _NEVER, _first_ns(fb_first), ind_f)
     st_has = np.asarray([str(b) in st_syms for b in bare], dtype=bool)
     ex = np.array([exchange_of(s) for s in syms], dtype=object)
 
@@ -360,7 +370,15 @@ def pit_coverage_report(
             "st_pit_symbol_ratio": float(st_has[mask].sum() / n),
         }
 
-    st_missing = ~st_has
+    # 🔴 2026-12-15 修：沪 / 北重建**覆盖名单**内无 ST 事件 ＝ 已知非 ST（与跑批 unknown_bare 同口径），
+    # 不得再算进「缺口」（旧口径把「不在 ST 表里」一律算缺口 ⇒ sh_historical_st_gap=2,035 与 unknown_st=13 自相矛盾）。
+    ann_covered = load_st_coverage(root)
+    covered_mask = (
+        np.asarray([str(b) in ann_covered for b in bare], dtype=bool)
+        if ann_covered
+        else np.zeros(n_sym, dtype=bool)
+    )
+    st_missing = ~st_has & ~covered_mask
     st_gap = {
         "sh": _block(st_missing & (ex == "SH")),
         "sz": _block(st_missing & (ex == "SZ")),
@@ -377,12 +395,17 @@ def pit_coverage_report(
         "delisted": _block(delisted, _sym_cov(delisted)),
         "sh_historical_st_gap": st_gap["sh"],
         "st_gap_by_exchange": st_gap,
-        "st_source_note": "仅深市 PIT（深交所简称变更 bulk）；沪市 / 北交所历史 ST 无 akshare 源 ⇒ 未施加",
+        "st_source_note": (
+            "深市真值 + 已通过深市校验的巨潮公告重建表（沪 / 北）；覆盖名单内无 ST 事件 ＝ 已知非 ST"
+            if (ext_root(root) / "st_status_pit_ann.csv").exists()
+            else "仅深市 PIT（深交所简称变更 bulk）；沪市 / 北交所历史 ST 无 akshare 源 ⇒ 未施加"
+        ),
         "definitions": {
             "n_rows": "面板网格行数 = 当年交易日数 × 标的数（`fetch_reindexed` 补齐后的完整网格）",
-            "industry_pit_ratio": "有 PIT 行业的行占比 ⇔ 该标的首次 effective_date ≤ 当日（等价于 _asof_values）",
+            "industry_pit_ratio": "有 PIT 行业的行占比 ⇔ 该标的首次 effective_date ≤ 当日（等价于 _asof_values）；含申万 PIT 兜底（只给主表完全没有的标的）",
             "shares_pit_ratio": "有 PIT 股本的行占比 ⇔ 该标的首次「总股本非空」公告日 ≤ 当日",
-            "st_pit_ratio": "ST 源覆盖行占比 = 该标的在 st_status_pit.csv 里出现过（**按标的判定**，区间内是否全覆盖未逐行验证）",
+            "st_pit_ratio": "ST 源覆盖行占比 = 该标的在 load_st_pit() 合并表（深市真值 + 沪/北重建）里出现过（**按标的判定**）",
+            "st_gap": "ST 缺口 = 既不在合并 ST 表、也不在沪/北重建覆盖名单里的标的（与跑批 unknown_bare 同口径）",
             "row_ratio": "面板是完整网格 ⇒ 行占比与标的占比数值相同",
             "delisted": "instruments 的 end_date < 面板末日 ⇒ 视为退市股",
         },

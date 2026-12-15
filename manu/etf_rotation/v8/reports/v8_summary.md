@@ -573,3 +573,29 @@ strict 中性化对**每一列因子**逐日做截面回归 `factor ~ 1 + 行业
 - ✅ **800 只同源对照**（--same-source-sample：剔指数 ＋ 剔北交所，与全量同口径）：46 折 / 2,898 OOS 日 / 2,248.3 s；**IC 0.0887 / IC std 0.1102 / ICIR 0.8055 / 胜率 79.54%**；费后 Exp-1 18.23% / Exp-2 **18.54%** / Exp-3 17.46%，夏普 0.7160 / 0.7257 / 0.6932，MDD −48.86% / −48.03% / −49.33%；ST 未知 **2 只**；**verify_metrics 同样 69 项 0 失败 pass=true**。
 - ✅ **v8 全量单测 339 passed**（10 warnings，本轮复跑确认）。
 - 🔴 **两处产物披露缺陷（已登记，未改代码 / 未重跑）**：① payload.pit_coverage.st_source_note 仍写「仅深市 PIT…沪市/北交所未施加」，与实际生效的 ann 表不符（unknown_st=13 证明已施加）；② pit_coverage.delisted.industry_pit_symbol_ratio 只统计主表、未计申万兜底（权威口径见 external_coverage_2012.json：行业 98.61% / ex-BSE 99.93%）。
+
+### 9.10 2026-12-15：pit_coverage 披露缺陷修复（代码 ＋ 单测 ＋ **全量函数级重算**）
+
+> 缺陷登记见 §9.9 末条与 `rules.md §十四.202` 第 2 条。本节**只修披露函数**，不改任何训练 / 预测 / 回测口径。
+
+- **代码修复**（`probes/run_phase3_strict_windowed.py::pit_coverage_report`）：
+  ① 退市股行业覆盖率**计入申万 PIT 兜底**（`load_industry_sw_fallback`，**只给主表完全没有的标的** ⇒ 与 `build_industry_series` 逐字同口径）；
+  ② ST 缺口**排除沪 / 北重建覆盖名单**（`load_st_coverage`，与跑批 `unknown_bare` 同口径 ⇒ 不再把「已知非 ST」算成缺口）；
+  ③ `st_source_note` 随 `st_status_pit_ann.csv` 存在与否**动态切换**；`definitions` 补 `st_gap` 与行业口径说明。
+- ✅ **单测**：新增 `test_pit_coverage_counts_sw_fallback_and_ann_coverage` ⇒ `pytest manu/etf_rotation/v8/tests -q` = **340 passed**（12-14 为 339；服务器 `ql` env，21 s）。
+- ✅ **全量函数级重算**（新脚本 `probes/verify_pit_coverage_fix.py`，产物 `<RESULTS_ROOT>/v8/phase3_pit_coverage_recomputed_20261215.json`）：
+  用与 `main()` **逐字同源**的输入（同一 `QlibSource.instruments()` / `drop_index_like` / `resolve_fetch_start` + `fold_calendar` / `ext_root`）直接重算该函数；**同源检查 100/100 通过**（6,172 只 / 板块计数 / 剔指数 6 只 / fetch_start 2012-06-13 / 日期轴 2012-09-06~2026-12-01 / 逐年 `n_days`·`n_rows`·`shares_pit_ratio`·`st_pit_ratio` 与产物**逐位一致**）。
+
+| 披露字段 | 产物旧值（修复前） | 修正值（权威替代口径） |
+|:--|--:|--:|
+| 退市股行业覆盖率（含北交所，599 只） | **1.17%** | **58.60%** |
+| 退市股行业覆盖率（**剔北交所**，349 只） | — | **100.00%** |
+| 退市股股本覆盖率（含北交所 / 剔北交所） | 58.26% / — | 58.26% / **100.00%** |
+| 逐年行业 PIT 覆盖率 | 2012 **36.22%** → 2026 **89.45%** | 2012 **41.14%** → 2026 **95.03%**（全区间 **+4.92~5.57 pp**） |
+| 沪市 ST 缺口 | **2,035 只** | **0 只** |
+| ST 缺口合计 | **2,645 只** | **13 只**（＝跑批 `unknown_st.n_symbols`，逐项校验通过） |
+| `st_source_note` | 「仅深市 PIT…沪市 / 北交所未施加」 | 「深市真值 + 已通过深市校验的巨潮公告重建表（沪 / 北）；覆盖名单内无 ST 事件 ＝ 已知非 ST」 |
+
+- 🔴 **产物未重跑 ⇒ 不得声称产物已一致**：`phase3_strict_full_2012_v2.json`（及 800 只对照产物）**仍是修复前披露值**，本次**未修改任何已交付产物**；按 `rules.md §十四.202` 第 2 条，**未重跑前不得声称产物已一致** ⇒ 引用披露字段时**一律以 `phase3_pit_coverage_recomputed_20261215.json` 为权威替代口径**。
+- **复现**（服务器 `ql` env）：
+  `/home/huangzhe/anaconda3/envs/ql/bin/python manu/etf_rotation/v8/probes/verify_pit_coverage_fix.py --artifact /mnt/data/siping/runs/etf_rotation_results/v8/phase3_strict_full_2012_v2.json --out /mnt/data/siping/runs/etf_rotation_results/v8/phase3_pit_coverage_recomputed_20261215.json`（0.7 s，退出码 0）。

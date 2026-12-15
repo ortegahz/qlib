@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
 import sys
 from pathlib import Path
@@ -354,6 +355,49 @@ def test_pit_coverage_report_per_year_and_gaps(tmp_path):
     assert rep["sh_historical_st_gap"]["n_symbols"] == 2
     assert rep["sh_historical_st_gap"]["symbol_ratio"] == pytest.approx(2 / 3)
     assert rep["st_gap_by_exchange"]["sz"]["n_symbols"] == 0
+
+
+def test_pit_coverage_counts_sw_fallback_and_ann_coverage(tmp_path):
+    """🔴 2026-12-15 修：① 退市股行业覆盖率必须计入申万 PIT 兜底（只给主表完全没有的标的）；
+    ② 沪/北重建覆盖名单内无 ST 事件 ＝ 已知非 ST，不得再算进 ST 缺口；③ st_source_note 随 ann 表切换。"""
+    _write_external(tmp_path)
+    dates = pd.DatetimeIndex(["2020-12-28", "2020-12-29", "2020-12-30", "2020-12-31", "2021-01-04", "2021-01-05"])
+    symbols = ["SH600001", "SZ000002", "SH600003"]
+    inst = pd.DataFrame(
+        {
+            "symbol": symbols,
+            "start_date": pd.to_datetime(["2019-01-02"] * 3),
+            "end_date": pd.to_datetime(["2021-01-05", "2021-01-05", "2020-12-31"]),
+        }
+    )
+    # 600003（退市股）主表没有行业 ⇒ 申万兜底必须顶上；600001 主表已有 ⇒ 兜底不得覆盖
+    pd.DataFrame(
+        {
+            "symbol": ["600003", "600001"],
+            "effective_date": ["2020-01-02", "2019-01-02"],
+            "industry_l1": ["化工", "不应覆盖"],
+            "source": ["sw_classify_pit_fallback"] * 2,
+        }
+    ).to_csv(tmp_path / "industry_sw_classify_pit.csv", index=False)
+    rep = probe.pit_coverage_report(dates, symbols, inst, tmp_path, tradable_by_year={2020: 6, 2021: 4})
+    assert rep["delisted"]["industry_pit_symbol_ratio"] == pytest.approx(1.0)  # 修复前是 0.0
+    y2020 = next(r for r in rep["years"] if r["year"] == 2020)
+    assert y2020["industry_pit_ratio"] == pytest.approx(4 / 12 + 4 / 12)  # 600001 + 600003 全年覆盖
+    assert "未施加" in rep["st_source_note"]  # 还没有 ann 表 ⇒ 旧文案
+
+    # 加 ann 表 + 通过校验 + 覆盖名单 ⇒ 缺口必须排除覆盖名单内的标的
+    pd.DataFrame(
+        {"symbol": ["600003"], "start_date": ["2020-01-02"], "end_date": [""], "name": [""], "is_st": [True], "source": ["cninfo_announcement_title_pit"]}
+    ).to_csv(tmp_path / "st_status_pit_ann.csv", index=False)
+    (tmp_path / "st_ann_validation.json").write_text(json.dumps({"pass": True}), encoding="utf-8")
+    pd.DataFrame({"symbol": ["600001", "600003"], "source": ["cninfo_announcement_title_pit"] * 2}).to_csv(
+        tmp_path / "st_ann_coverage.csv", index=False
+    )
+    rep2 = probe.pit_coverage_report(dates, symbols, inst, tmp_path, tradable_by_year={2020: 6, 2021: 4})
+    assert "未施加" not in rep2["st_source_note"]
+    assert "覆盖名单" in rep2["st_source_note"]
+    assert rep2["sh_historical_st_gap"]["n_symbols"] == 0  # 600001/600003 都在覆盖名单里
+    assert rep2["st_gap_by_exchange"]["total"]["n_symbols"] == 0
 
 
 # ------------------------------------------------------------------ 交付件自检
