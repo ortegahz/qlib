@@ -7157,6 +7157,16 @@ ETF 轮动分析流水线（`manu/etf_rotation/daily/`）：**按需触发** →
 4. **/tmp 16 件**：**先逐条核对属主 / 内容确属本项目临时件再清理**；非本项目的一律不动。
 5. **拍板后必须重跑全量**（带 --dump-series）并把 **独立重算（verify_metrics.py）＋ 同源对照（--same-source-sample 800 只）** 一起回填 memory 四层与两份报告；**改口径后的数字与 12-11 基线分列**（承 §十四.198 第 2 条）。
 
+### §十四.202 **v8 现役口径定版（2026-12-14 拍板口径全量重跑）＋ 产物披露字段必须与实际生效数据源一致**（2026-12-14）
+
+1. 🔴 **现役口径 ＝ 2026-12-14 拍板口径**：split_mode=drop_previous_test / feature_nan_gate=all_60d / warmup_days=60 / 剔北交所 / embargo 严格 7 天 / 训练窗冻结参数 / ST 过滤（深市真值 + 沪·北公告重建）。产物 phase3_strict_full_2012_v2.json（46 折 / OOS 2,898 日 / deliverables 齐全）。
+   **12-11 基线（walk_forward / 无 NaN 门禁 / 旧 embargo / ST 未知 3,088）一律降级为「历史基线」，不得当现役口径引用**（承 §十四.198 第 2 条）。
+2. 🔴 **披露字段一致性铁律**：产物里的**披露性字段必须与实际生效的数据源一致**。本轮实测发现两处陈旧字段（**只登记、未改代码、未重跑**）：
+   - payload.pit_coverage.st_source_note 仍写「仅深市 PIT…沪市 / 北交所未施加」——与已生效的 st_status_pit_ann.csv **不符**（unknown_st.n_symbols=13 证明已施加）；
+   - pit_coverage.delisted.industry_pit_symbol_ratio = 1.17% **只统计主表**、未计申万兜底（权威口径见 external_coverage_2012.json：ex-BSE 行业覆盖 99.93%）。
+   ⇒ **发现陈旧披露字段必须当轮登记为缺陷并给出权威替代口径**；修字段文案后**必须重跑**才允许声称产物已一致（不许只改代码就宣称产物已修）。
+3. **验证链（现役口径已全部跑通）**：独立重算 verify_metrics.py **69 项 0 失败 pass=true**；800 只同源对照（--same-source-sample，同口径）**verify 同样 pass**；v8 全量单测 **339 passed**。
+
 ## 【skill 位置与同步 · 2026-12-08 用户定规】
 
 - **工程专属 skill 源** = `<repo>/manu/skills/<name>/`；**跨项目通用 skill 源** = `workspace/skills/<name>/`（git 仓库，唯一真值）。

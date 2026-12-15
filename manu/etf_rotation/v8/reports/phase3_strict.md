@@ -392,3 +392,13 @@ cd /tmp/pycharm_project_3b68a403 && /home/huangzhe/anaconda3/envs/ql/bin/python 
 - ✅ **严格 embargo 已落地**（`1de85095`）：`test_start = train_end + embargo + 1` ⇒ 隔离**完整 7 个交易日**（旧实现只隔离 6 天，违反「不取等号」）。
 - 🔴 **口径后果**：§10 的 12-11 数字（OOS `2014-10-22~2026-09-17`、46 折、费后年化 31.52% / 33.19% / 31.17%）是**旧 embargo 口径**，不得当现役口径；**改口径后的全量重跑（必须带 `--dump-series`）仍未做** ⇒ 独立重算（`probes/verify_metrics.py`）与同源对照（`--same-source-sample`）因此未做。
 - 🔴 **仍待用户拍板**：D1 折几何（`fixed_blocks` / `drop_previous_test` / 保持 `walk_forward`）、D2 特征 NaN 门禁（`all_60d` / `any` / `assert_only`）、`ivol_60` 市场代理。
+
+## 12. 2026-12-15：拍板口径全量重跑（现役口径）＋ 独立重算 ＋ 800 只同源对照
+
+- **口径**：D1 = drop_previous_test、D2 = all_60d、ivol_60 保留（rules.md §十四.201）；与 §10 的 12-11 基线**分列**。
+- **跑批**：16,715.149 s（4.64 h）/ 46 折 / OOS 2,898 日 / deliverables 齐全；**ST 未知 13 只**（12-11 为 3,088）、压力测试 w_unk 均值 0.0023~0.0025（12-11 为 0.4587）。
+- **信号**：IC 0.0999 / ICIR 0.9394 / 胜率 83.95%；**费后 Exp-2 27.50% / 夏普 0.9422 / MDD −49.45% / NAV 16.35M**（12-11 旧口径 33.19% / 1.0865 / −50.06% / 27.01M）。
+- ✅ **独立重算**：verify_metrics.py **69 项 0 失败 pass=true**（全量产物与 800 只产物各一遍）。
+- ✅ **800 只同源对照**：46 折 / 2,898 日；IC 0.0887 / ICIR 0.8055 / 胜率 79.54%；Exp-2 费后 18.54%；ST 未知 2 只。
+- ✅ **单测 339 passed**。
+- 🔴 **披露缺陷两处（只登记）**：pit_coverage.st_source_note 文案过期；delisted.industry_pit_symbol_ratio 未计申万兜底。
