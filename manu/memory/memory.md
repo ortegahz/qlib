@@ -10942,3 +10942,14 @@ bash $RESULTS_ROOT/_scripts/run_regression.sh
 - ✅ **与 v8.1 逐字段比对**：全量 1,201→1,202 字段仅 **56** 处差异、800 只 **52** 处，**全部**落在 `pit_coverage`（修复项）＋ timing / resources / 路径元数据；**signal / performance / stress / stages 逐位一致** ⇒ 重跑只改披露、核心数字零漂移。
 - 🔴 **v8.1 降级为「修复前披露值的历史产物」**；披露字段与一切现役引用**一律以 v8.2 为准**（`rules.md §十四.202` 第 5 条）。
 - **复现**（服务器 `ql` env）：`verify_metrics.py --product <RESULTS_ROOT>/v8/phase3_strict_full_2012_v8.2.json`；`verify_pit_coverage_fix.py --artifact <同上> --out <RESULTS_ROOT>/v8/phase3_pit_coverage_check_full_v8.2.json`。
+
+## 2026-12-15 总结 · **v8 当前实验总结（现役 v8.2 · 研究分支 · 开发完成）**
+
+- **定位**：严格口径 A 股中短频宽截面选股（bagged LightGBM，H=5，Top-K 25 / 缓冲 45）＋ PIT 行业 / 对数市值 strict 中性化 ＋ ST 过滤 ＋ 事件驱动回测（真 Exp-3 行业上限）；**研究分支、不进实盘**（是否上线由用户拍板）。
+- **现役口径**（用户 12-14 拍板，`rules.md §十四.199 / §十四.201`）：起点 2012-09-06（fetch_start 2012-06-13，warmup **60**）/ 折几何 **drop_previous_test**（46 折，训练窗 448~504 日）/ 特征 NaN 门禁 **all_60d** / embargo **严格 7 天** / 训练窗冻结参数标准化 / 剔北交所（市场收益代理口径不变）/ ST 过滤（深市真值 ＋ 沪·北公告重建）/ `ivol_60` 保留同日截面均值。
+- **数据底座**：退市股 PIT 行业·股本兜底（**剔北交所 100%**）；沪·北历史 ST 重建（深市 ground truth precision 0.9863 / recall 0.9866，`pass=true`，覆盖 3,075 只）；全区间覆盖率（行业 98.61% / ex-BSE 99.93%，股本 98.67% / ex-BSE 99.98%，**ST 已知率 99.79%**）；逐日截面厚度 **fail-closed = 0**。
+- **现役结果（v8.2）**：全量 **17,185.4 s / 46 折 / OOS 2,898 日 / deliverables 齐全**；**IC 0.09994 / ICIR 0.93939 / 胜率 83.954%**；费后 **Exp-1 26.068% / Exp-2 27.505%（夏普 0.94217 / MDD −49.448% / NAV 16.35M）/ Exp-3 25.809%**；**ST 未知 13**；压力测试 `w_unk` 均值 0.0023~0.0025 ⇒ 不改变结论。**800 只同源对照**：IC 0.08875 / ICIR 0.80545 / 胜率 79.538%；Exp-2 18.536%；ST 未知 2。
+- **验证链**：单测 **340 passed**；`verify_metrics.py` 全量 ＋ 800 只各 **69 项 0 失败**；`verify_pit_coverage_fix.py` 自洽复核 **100/100 与 101/101（差异 0）**；与 v8.1 逐字段比对差异**仅** `pit_coverage` ＋ timing/资源/路径 ⇒ **核心数字零漂移**。
+- **边界与残留（必须并列披露）**：① `drop_previous_test` **只剔上一折**，更早折测试期仍在训练窗内；② **250 只北交所退市股无 PIT 源**（跑批剔北交所，不影响结果）；③ 与 **12-11 旧口径基线必须分列**（12-11 数字不得当现役引用）；④ **v8.1 ＝ 修复前披露值的历史产物**，披露字段一律引用 **v8.2**。
+- **产物与复现**（服务器 `ql` env，线程 ≤4）：`<RESULTS_ROOT>/v8/phase3_strict_full_2012_v8.2.json`（＋`_series/`）、`phase3_same_source_800_2012_v8.2.json`、`phase3_pit_coverage_check_{full,ss800}_v8.2.json`；`python -m pytest manu/etf_rotation/v8/tests -q` / `verify_metrics.py --product <产物>` / `verify_pit_coverage_fix.py --artifact <产物> --out <json>`；重跑走 `probes/launch_full_when_idle.sh`（闸门 ＋ 60 s 看门狗）。报告：`v8_summary.md §0.1 / §9.9 / §9.10 / §9.11` ＋ `phase3_strict.md §12 / §13 / §14`；台账 `manu/docs/VERSIONS.md`（v8 ＝ 研究分支 · 开发完成）。
+- **命名**：**v8.1 ＝ 12-14（历史）**、**v8.2 ＝ 现役**；**v1~v7 零改动**（2026-12-15 实测 0 文件改动）。
